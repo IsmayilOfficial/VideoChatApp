@@ -1,4 +1,6 @@
-const app = require("express")();
+const path = require("path");
+const express = require("express");
+const app = express();
 const server = require("http").createServer(app);
 const cors = require("cors");
 
@@ -11,9 +13,9 @@ const io = require("socket.io")(server, {
 
 app.use(cors());
 
-const PORT = process.env.PORT || 5000;
+const PORT = process.env.PORT || 3000;
 
-app.get('/', (req, res) => {
+app.get('/api/health', (req, res) => {
 	res.send('Running');
 });
 
@@ -33,4 +35,10 @@ io.on("connection", (socket) => {
 	});
 });
 
-server.listen(PORT, () => console.log(`Server is running on port ${PORT}`));
+const clientBuildPath = path.join(__dirname, "../client/build");
+app.use(express.static(clientBuildPath));
+app.get("*", (req, res) => {
+	res.sendFile(path.join(clientBuildPath, "index.html"));
+});
+
+server.listen(PORT, "0.0.0.0", () => console.log(`Server is running on port ${PORT}`));

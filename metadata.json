@@ -1,0 +1,4 @@
+{
+  "name": "FM Live Video Chat",
+  "description": "Peer-to-peer WebRTC video chat application using Express, Socket.IO, and React."
+}

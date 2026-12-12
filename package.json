@@ -1,0 +1,16 @@
+{
+  "name": "video-chat-app",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "backend",
+    "client"
+  ],
+  "scripts": {
+    "build:client": "DISABLE_ESLINT_PLUGIN=true NODE_OPTIONS=--openssl-legacy-provider npm --workspace=client run build",
+    "build": "npm run build:client",
+    "dev": "npm run build:client && node backend/index.js",
+    "start": "node backend/index.js",
+    "lint": "node --check backend/index.js"
+  }
+}

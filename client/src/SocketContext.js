@@ -4,10 +4,7 @@ import Peer from 'simple-peer';
 
 const SocketContext = createContext();
 
- const socket = io('http://localhost:5000');
-
-// online server on heroku
-//const socket = io('https://fm-live.herokuapp.com/');
+const socket = io();
 
 const ContextProvider = ({ children }) => {
   const [callAccepted, setCallAccepted] = useState(false);
@@ -22,19 +19,37 @@ const ContextProvider = ({ children }) => {
   const connectionRef = useRef();
 
   useEffect(() => {
-    navigator.mediaDevices.getUserMedia({ video: true, audio: true })
-      .then((currentStream) => {
-        setStream(currentStream);
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      navigator.mediaDevices.getUserMedia({ video: true, audio: true })
+        .then((currentStream) => {
+          setStream(currentStream);
 
-        myVideo.current.srcObject = currentStream;
-      });
+          if (myVideo.current) {
+            myVideo.current.srcObject = currentStream;
+          }
+        })
+        .catch((err) => {
+          console.warn('Could not access camera/microphone:', err);
+        });
+    }
 
     socket.on('me', (id) => setMe(id));
 
     socket.on('callUser', ({ from, name: callerName, signal }) => {
       setCall({ isReceivingCall: true, from, name: callerName, signal });
     });
+
+    return () => {
+      socket.off('me');
+      socket.off('callUser');
+    };
   }, []);
+
+  useEffect(() => {
+    if (stream && myVideo.current) {
+      myVideo.current.srcObject = stream;
+    }
+  }, [stream]);
 
   const answerCall = () => {
     setCallAccepted(true);
@@ -46,7 +61,9 @@ const ContextProvider = ({ children }) => {
     });
 
     peer.on('stream', (currentStream) => {
-      userVideo.current.srcObject = currentStream;
+      if (userVideo.current) {
+        userVideo.current.srcObject = currentStream;
+      }
     });
 
     peer.signal(call.signal);
@@ -62,7 +79,9 @@ const ContextProvider = ({ children }) => {
     });
 
     peer.on('stream', (currentStream) => {
-      userVideo.current.srcObject = currentStream;
+      if (userVideo.current) {
+        userVideo.current.srcObject = currentStream;
+      }
     });
 
     socket.on('callAccepted', (signal) => {
@@ -77,7 +96,9 @@ const ContextProvider = ({ children }) => {
   const leaveCall = () => {
     setCallEnded(true);
 
-    connectionRef.current.destroy();
+    if (connectionRef.current) {
+      connectionRef.current.destroy();
+    }
 
     window.location.reload();
   };
