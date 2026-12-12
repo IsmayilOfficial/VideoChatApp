@@ -1,0 +1,238 @@
+import React, { useRef, useState } from 'react';
+import {
+  Maximize2,
+  Mic,
+  MicOff,
+  Minimize2,
+  Monitor,
+  MonitorOff,
+  PhoneOff,
+  Settings2,
+  Signal,
+  Video,
+  VideoOff,
+} from 'lucide-react';
+import { useNexora } from '../context/NexoraContext';
+import { formatDuration } from '../utils/formatters';
+import { DeviceSettingsPanel } from './DeviceSettingsPanel';
+import { NexoraLogo } from './NexoraLogo';
+import { VideoTile } from './VideoTile';
+
+export const DirectCallView: React.FC = () => {
+  const {
+    directCallPhase,
+    activeDirectPeer,
+    preferences,
+    directRemoteStream,
+    directConnectionState,
+    directQuality,
+    directCallDurationSec,
+    directMedia,
+    endDirectCall,
+    toggleDirectScreenShare,
+  } = useNexora();
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [devicesOpen, setDevicesOpen] = useState(false);
+
+  if (directCallPhase !== 'connecting' && directCallPhase !== 'connected') {
+    return null;
+  }
+
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement && containerRef.current) {
+        await containerRef.current.requestFullscreen();
+        setIsFullscreen(true);
+      } else if (document.fullscreenElement) {
+        await document.exitFullscreen();
+        setIsFullscreen(false);
+      }
+    } catch {
+      // Ignore fullscreen failure
+    }
+  };
+
+  const localDisplayStream = directMedia.mediaState.screenSharing
+    ? directMedia.screenStream
+    : directMedia.localStream;
+
+  const qualityColor =
+    directQuality.tier === 'excellent' || directQuality.tier === 'good'
+      ? 'text-emerald-400'
+      : directQuality.tier === 'fair'
+        ? 'text-amber-400'
+        : directQuality.tier === 'poor'
+          ? 'text-rose-400'
+          : 'text-slate-400';
+
+  return (
+    <div
+      ref={containerRef}
+      className="fixed inset-0 z-40 flex flex-col bg-[#070913] text-slate-100"
+    >
+      {/* Top Bar */}
+      <header className="flex h-14 shrink-0 items-center justify-between border-b border-white/10 bg-[#0B0F1A]/90 px-4 sm:px-6 backdrop-blur-md">
+        <div className="flex items-center gap-4 min-w-0">
+          <NexoraLogo compact />
+          <div className="flex min-w-0 items-center gap-2 text-xs sm:text-sm">
+            <span className="truncate font-medium text-slate-100">
+              {activeDirectPeer?.peerName || 'Direct Call'}
+            </span>
+            <span className="hidden sm:inline text-slate-500">·</span>
+            <span className="hidden sm:inline font-mono text-xs text-slate-400">
+              {activeDirectPeer?.peerUserId}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-4 text-xs shrink-0">
+          <div className={`flex items-center gap-1.5 ${qualityColor}`}>
+            <Signal className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline capitalize">
+              {directQuality.tier !== 'unknown'
+                ? `${directQuality.tier}${directQuality.rttMs !== null ? ` (${directQuality.rttMs}ms)` : ''}`
+                : directConnectionState}
+            </span>
+          </div>
+          <span className="font-mono text-slate-200 tabular-nums">
+            {formatDuration(directCallDurationSec)}
+          </span>
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen()}
+            aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+            className="rounded-lg p-2 text-slate-300 hover:bg-white/5 hover:text-white transition-colors"
+          >
+            {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+          </button>
+        </div>
+      </header>
+
+      {/* Main Video Stage */}
+      <main className="relative flex-1 overflow-hidden p-3 sm:p-5">
+        <div className="grid h-full grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-2">
+          <VideoTile
+            stream={directRemoteStream}
+            name={activeDirectPeer?.peerName || 'Remote Participant'}
+            audioEnabled={true}
+            videoEnabled={Boolean(directRemoteStream?.getVideoTracks().length)}
+            audioOutputId={directMedia.selectedAudioOutput}
+            className="h-full min-h-[240px]"
+          />
+          <VideoTile
+            stream={localDisplayStream}
+            name={preferences.displayName}
+            isLocal
+            muted
+            audioEnabled={directMedia.mediaState.audioEnabled}
+            videoEnabled={directMedia.mediaState.videoEnabled}
+            screenSharing={directMedia.mediaState.screenSharing}
+            className="h-full min-h-[200px]"
+          />
+        </div>
+      </main>
+
+      {/* Bottom Controls Dock */}
+      <footer className="flex shrink-0 items-center justify-center border-t border-white/10 bg-[#0B0F1A]/95 px-4 py-3 backdrop-blur-md">
+        <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3">
+          <button
+            type="button"
+            onClick={directMedia.toggleAudio}
+            aria-label={directMedia.mediaState.audioEnabled ? 'Mute microphone' : 'Unmute microphone'}
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+              directMedia.mediaState.audioEnabled
+                ? 'border-white/10 bg-[#141A2E] text-slate-100 hover:bg-[#1B233D]'
+                : 'border-rose-500/40 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
+            }`}
+          >
+            {directMedia.mediaState.audioEnabled ? (
+              <Mic className="h-4 w-4" />
+            ) : (
+              <MicOff className="h-4 w-4" />
+            )}
+            <span className="hidden sm:inline">
+              {directMedia.mediaState.audioEnabled ? 'Mute' : 'Unmute'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={directMedia.toggleVideo}
+            aria-label={directMedia.mediaState.videoEnabled ? 'Turn off camera' : 'Turn on camera'}
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+              directMedia.mediaState.videoEnabled
+                ? 'border-white/10 bg-[#141A2E] text-slate-100 hover:bg-[#1B233D]'
+                : 'border-rose-500/40 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30'
+            }`}
+          >
+            {directMedia.mediaState.videoEnabled ? (
+              <Video className="h-4 w-4" />
+            ) : (
+              <VideoOff className="h-4 w-4" />
+            )}
+            <span className="hidden sm:inline">
+              {directMedia.mediaState.videoEnabled ? 'Camera' : 'Start Video'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void toggleDirectScreenShare()}
+            aria-label={
+              directMedia.mediaState.screenSharing ? 'Stop sharing screen' : 'Share screen'
+            }
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+              directMedia.mediaState.screenSharing
+                ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-200'
+                : 'border-white/10 bg-[#141A2E] text-slate-100 hover:bg-[#1B233D]'
+            }`}
+          >
+            {directMedia.mediaState.screenSharing ? (
+              <MonitorOff className="h-4 w-4" />
+            ) : (
+              <Monitor className="h-4 w-4" />
+            )}
+            <span className="hidden sm:inline">
+              {directMedia.mediaState.screenSharing ? 'Stop Share' : 'Share Screen'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDevicesOpen(true)}
+            aria-label="Audio and video settings"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-white/10 bg-[#141A2E] px-3.5 py-2.5 text-sm font-medium text-slate-200 hover:bg-[#1B233D] transition-colors"
+          >
+            <Settings2 className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={endDirectCall}
+            aria-label="End call"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-rose-500 transition-colors whitespace-nowrap"
+          >
+            <PhoneOff className="h-4 w-4" />
+            <span>End Call</span>
+          </button>
+        </div>
+      </footer>
+
+      <DeviceSettingsPanel
+        open={devicesOpen}
+        onClose={() => setDevicesOpen(false)}
+        audioInputs={directMedia.audioInputs}
+        videoInputs={directMedia.videoInputs}
+        audioOutputs={directMedia.audioOutputs}
+        selectedAudioInput={directMedia.selectedAudioInput}
+        selectedVideoInput={directMedia.selectedVideoInput}
+        selectedAudioOutput={directMedia.selectedAudioOutput}
+        onSelectAudioInput={(id) => void directMedia.switchAudioInput(id)}
+        onSelectVideoInput={(id) => void directMedia.switchVideoInput(id)}
+        onSelectAudioOutput={directMedia.setAudioOutput}
+      />
+    </div>
+  );
+};

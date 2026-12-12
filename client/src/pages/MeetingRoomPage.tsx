@@ -1,0 +1,1197 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Check,
+  Copy,
+  Lock,
+  Maximize2,
+  MessageSquare,
+  Mic,
+  MicOff,
+  Minimize2,
+  Monitor,
+  MonitorOff,
+  PhoneOff,
+  Settings2,
+  Share2,
+  Signal,
+  Users,
+  Video,
+  VideoOff,
+} from 'lucide-react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { DeviceSettingsPanel } from '../components/DeviceSettingsPanel';
+import { NexoraLogo } from '../components/NexoraLogo';
+import { RoomChatPanel } from '../components/RoomChatPanel';
+import { RoomParticipantsPanel } from '../components/RoomParticipantsPanel';
+import { VideoTile } from '../components/VideoTile';
+import { useNexora } from '../context/NexoraContext';
+import { useAudioLevel } from '../hooks/useAudioLevel';
+import { useMediaDevices } from '../hooks/useMediaDevices';
+import { getRoomSummary, verifyRoomPasscode } from '../services/api';
+import {
+  ChatMessage,
+  ConnectionQualityMetrics,
+  RoomParticipant,
+  RoomSummary,
+  WaitingGuest,
+} from '../types/nexora';
+import { copyTextToClipboard, formatDuration } from '../utils/formatters';
+import { PeerEngine } from '../webrtc/PeerEngine';
+
+type RoomStage = 'loading' | 'error' | 'prejoin' | 'waiting' | 'active';
+type SideTab = 'chat' | 'participants';
+
+export const MeetingRoomPage: React.FC = () => {
+  const { roomId = '' } = useParams<{ roomId: string }>();
+  const normalizedRoomId = roomId.toLowerCase().trim();
+  const navigate = useNavigate();
+
+  const {
+    socket,
+    socketStatus,
+    userId,
+    preferences,
+    iceConfig,
+    pushToast,
+    recordHistory,
+  } = useNexora();
+
+  const media = useMediaDevices({
+    audioInput: preferences.preferredAudioInput,
+    videoInput: preferences.preferredVideoInput,
+    audioOutput: preferences.preferredAudioOutput,
+    noiseSuppression: preferences.noiseSuppression,
+    echoCancellation: preferences.echoCancellation,
+  });
+
+  const { level: localMicLevel } = useAudioLevel(media.localStream, media.mediaState.audioEnabled);
+
+  const [stage, setStage] = useState<RoomStage>('loading');
+  const [roomSummary, setRoomSummary] = useState<RoomSummary | null>(null);
+  const [roomError, setRoomError] = useState<string | null>(null);
+  const [passcodeInput, setPasscodeInput] = useState('');
+  const [joining, setJoining] = useState(false);
+
+  const [hostId, setHostId] = useState('');
+  const [locked, setLocked] = useState(false);
+  const [participants, setParticipants] = useState<RoomParticipant[]>([]);
+  const [waiting, setWaiting] = useState<WaitingGuest[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
+  const [peerQualities, setPeerQualities] = useState<Record<string, ConnectionQualityMetrics>>({});
+
+  const [sidePanelOpen, setSidePanelOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<SideTab>('chat');
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [devicesOpen, setDevicesOpen] = useState(false);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  const stageRef = useRef<RoomStage>('loading');
+  const sidePanelOpenRef = useRef(false);
+  const activeTabRef = useRef<SideTab>('chat');
+  const joinedAtRef = useRef<number>(0);
+  const peerEnginesRef = useRef<Map<string, PeerEngine>>(new Map());
+  const containerRef = useRef<HTMLDivElement | null>(null);
+
+  stageRef.current = stage;
+  sidePanelOpenRef.current = sidePanelOpen;
+  activeTabRef.current = activeTab;
+
+  const cleanupPeers = useCallback(() => {
+    for (const engine of peerEnginesRef.current.values()) {
+      engine.destroy();
+    }
+    peerEnginesRef.current.clear();
+    setRemoteStreams({});
+    setPeerQualities({});
+  }, []);
+
+  const createPeerConnection = useCallback(
+    (peerUserId: string, activeStream: MediaStream | null) => {
+      if (!socket || peerUserId === userId) return null;
+      if (peerEnginesRef.current.has(peerUserId)) {
+        return peerEnginesRef.current.get(peerUserId)!;
+      }
+
+      const polite = userId.localeCompare(peerUserId) < 0;
+      const engine = new PeerEngine({
+        iceServers: iceConfig.iceServers as RTCIceServer[],
+        polite,
+        localStream: activeStream,
+        callbacks: {
+          onSignalSdp: (sdp) => {
+            const eventName = sdp.type === 'offer' ? 'webrtc:offer' : 'webrtc:answer';
+            socket.emit(eventName, {
+              targetUserId: peerUserId,
+              roomId: normalizedRoomId,
+              sdp,
+            });
+          },
+          onIceCandidate: (candidate) => {
+            socket.emit('webrtc:ice-candidate', {
+              targetUserId: peerUserId,
+              roomId: normalizedRoomId,
+              candidate,
+            });
+          },
+          onRemoteStream: (stream) => {
+            setRemoteStreams((prev) => ({
+              ...prev,
+              [peerUserId]: new MediaStream(stream.getTracks()),
+            }));
+          },
+          onConnectionStateChange: () => {
+            // Tracked via quality metrics and participant list
+          },
+          onQualityUpdate: (metrics) => {
+            setPeerQualities((prev) => ({
+              ...prev,
+              [peerUserId]: metrics,
+            }));
+          },
+        },
+      });
+
+      peerEnginesRef.current.set(peerUserId, engine);
+      if (!polite) {
+        void engine.createAndSendOffer();
+      }
+      return engine;
+    },
+    [iceConfig.iceServers, normalizedRoomId, socket, userId]
+  );
+
+  // Initial Room Load & Media Prep
+  useEffect(() => {
+    let active = true;
+    const init = async () => {
+      setStage('loading');
+      setRoomError(null);
+      try {
+        const summary = await getRoomSummary(normalizedRoomId);
+        if (!active) return;
+        setRoomSummary(summary);
+        setLocked(summary.locked);
+        if (summary.locked) {
+          setRoomError('This meeting room is currently locked by the host.');
+          setStage('error');
+          return;
+        }
+        setStage('prejoin');
+        await media.startMedia();
+      } catch (err) {
+        if (!active) return;
+        setRoomError(err instanceof Error ? err.message : 'Meeting room unavailable.');
+        setStage('error');
+      }
+    };
+
+    void init();
+
+    return () => {
+      active = false;
+      if (stageRef.current === 'active' || stageRef.current === 'waiting') {
+        socket?.emit('room:leave', { roomId: normalizedRoomId });
+      }
+      cleanupPeers();
+      media.stopAllMedia();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [normalizedRoomId]);
+
+  // Duration timer
+  useEffect(() => {
+    if (stage !== 'active') {
+      setElapsedSec(0);
+      return;
+    }
+    if (!joinedAtRef.current) {
+      joinedAtRef.current = Date.now();
+    }
+    const timer = setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - joinedAtRef.current) / 1000));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [stage]);
+
+  // Room Socket Listeners
+  useEffect(() => {
+    if (!socket) return;
+
+    const handleAdmitted = (payload: {
+      roomId: string;
+      room: RoomSummary;
+      hostId: string;
+      participants: RoomParticipant[];
+      messages: ChatMessage[];
+    }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      joinedAtRef.current = Date.now();
+      setRoomSummary(payload.room);
+      setHostId(payload.hostId);
+      setParticipants(payload.participants);
+      setMessages(payload.messages);
+      setStage('active');
+
+      const outgoingStream = media.mediaState.screenSharing
+        ? media.screenStream
+        : media.localStream;
+
+      for (const peer of payload.participants) {
+        if (peer.userId !== userId) {
+          createPeerConnection(peer.userId, outgoingStream);
+        }
+      }
+    };
+
+    const handleDenied = (payload: { roomId: string; reason: string }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      cleanupPeers();
+      media.stopAllMedia();
+      setRoomError(payload.reason);
+      setStage('error');
+    };
+
+    const handleParticipantJoined = (payload: {
+      roomId: string;
+      participant: RoomParticipant;
+    }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      setParticipants((prev) => {
+        if (prev.some((p) => p.userId === payload.participant.userId)) return prev;
+        return [...prev, payload.participant];
+      });
+      if (payload.participant.userId !== userId && stageRef.current === 'active') {
+        const outgoingStream = media.mediaState.screenSharing
+          ? media.screenStream
+          : media.localStream;
+        createPeerConnection(payload.participant.userId, outgoingStream);
+      }
+    };
+
+    const handleParticipantLeft = (payload: { roomId: string; userId: string }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      setParticipants((prev) => prev.filter((p) => p.userId !== payload.userId));
+      const engine = peerEnginesRef.current.get(payload.userId);
+      if (engine) {
+        engine.destroy();
+        peerEnginesRef.current.delete(payload.userId);
+      }
+      setRemoteStreams((prev) => {
+        const next = { ...prev };
+        delete next[payload.userId];
+        return next;
+      });
+      setPeerQualities((prev) => {
+        const next = { ...prev };
+        delete next[payload.userId];
+        return next;
+      });
+    };
+
+    const handleParticipantMedia = (payload: {
+      roomId: string;
+      userId: string;
+      mediaState: RoomParticipant['mediaState'];
+    }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      setParticipants((prev) =>
+        prev.map((p) =>
+          p.userId === payload.userId ? { ...p, mediaState: payload.mediaState } : p
+        )
+      );
+    };
+
+    const handleWaitingUpdated = (payload: { roomId: string; waiting: WaitingGuest[] }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      setWaiting(payload.waiting);
+      if (payload.waiting.length > 0) {
+        pushToast({
+          type: 'info',
+          title: 'Waiting Room',
+          message: `${payload.waiting.length} guest(s) waiting for admission.`,
+        });
+      }
+    };
+
+    const handleHostChanged = (payload: { roomId: string; hostId: string }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      setHostId(payload.hostId);
+      setParticipants((prev) =>
+        prev.map((p) => ({ ...p, isHost: p.userId === payload.hostId }))
+      );
+    };
+
+    const handleLockChanged = (payload: { roomId: string; locked: boolean }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      setLocked(payload.locked);
+    };
+
+    const handleKicked = (payload: { roomId: string; reason: string }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      cleanupPeers();
+      media.stopAllMedia();
+      pushToast({ type: 'warning', title: 'Removed from Meeting', message: payload.reason });
+      navigate('/');
+    };
+
+    const handleEnded = (payload: { roomId: string; reason: string }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      cleanupPeers();
+      media.stopAllMedia();
+      pushToast({ type: 'info', title: 'Meeting Ended', message: payload.reason });
+      navigate('/');
+    };
+
+    const handleChatMessage = (message: ChatMessage) => {
+      if (message.roomId !== normalizedRoomId) return;
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === message.id)) return prev;
+        return [...prev, message];
+      });
+      if (!sidePanelOpenRef.current || activeTabRef.current !== 'chat') {
+        setUnreadCount((c) => c + 1);
+      }
+    };
+
+    const handleOffer = async (payload: {
+      fromUserId: string;
+      roomId?: string;
+      sdp: RTCSessionDescriptionInit;
+    }) => {
+      if (payload.roomId !== normalizedRoomId || stageRef.current !== 'active') return;
+      const outgoingStream = media.mediaState.screenSharing
+        ? media.screenStream
+        : media.localStream;
+      const engine = createPeerConnection(payload.fromUserId, outgoingStream);
+      await engine?.handleRemoteSdp(payload.sdp);
+    };
+
+    const handleAnswer = async (payload: {
+      fromUserId: string;
+      roomId?: string;
+      sdp: RTCSessionDescriptionInit;
+    }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      const engine = peerEnginesRef.current.get(payload.fromUserId);
+      await engine?.handleRemoteSdp(payload.sdp);
+    };
+
+    const handleIce = async (payload: {
+      fromUserId: string;
+      roomId?: string;
+      candidate: RTCIceCandidateInit;
+    }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      const engine = peerEnginesRef.current.get(payload.fromUserId);
+      await engine?.handleRemoteIceCandidate(payload.candidate);
+    };
+
+    socket.on('room:admitted', handleAdmitted);
+    socket.on('room:denied', handleDenied);
+    socket.on('room:participant-joined', handleParticipantJoined);
+    socket.on('room:participant-left', handleParticipantLeft);
+    socket.on('room:participant-media', handleParticipantMedia);
+    socket.on('room:waiting-updated', handleWaitingUpdated);
+    socket.on('room:host-changed', handleHostChanged);
+    socket.on('room:lock-changed', handleLockChanged);
+    socket.on('room:kicked', handleKicked);
+    socket.on('room:ended', handleEnded);
+    socket.on('chat:message', handleChatMessage);
+    socket.on('webrtc:offer', handleOffer);
+    socket.on('webrtc:answer', handleAnswer);
+    socket.on('webrtc:ice-candidate', handleIce);
+
+    return () => {
+      socket.off('room:admitted', handleAdmitted);
+      socket.off('room:denied', handleDenied);
+      socket.off('room:participant-joined', handleParticipantJoined);
+      socket.off('room:participant-left', handleParticipantLeft);
+      socket.off('room:participant-media', handleParticipantMedia);
+      socket.off('room:waiting-updated', handleWaitingUpdated);
+      socket.off('room:host-changed', handleHostChanged);
+      socket.off('room:lock-changed', handleLockChanged);
+      socket.off('room:kicked', handleKicked);
+      socket.off('room:ended', handleEnded);
+      socket.off('chat:message', handleChatMessage);
+      socket.off('webrtc:offer', handleOffer);
+      socket.off('webrtc:answer', handleAnswer);
+      socket.off('webrtc:ice-candidate', handleIce);
+    };
+  }, [
+    cleanupPeers,
+    createPeerConnection,
+    media,
+    navigate,
+    normalizedRoomId,
+    pushToast,
+    socket,
+    userId,
+  ]);
+
+  const handleJoinMeeting = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!socket || socketStatus !== 'connected') {
+      pushToast({
+        type: 'warning',
+        title: 'Connecting',
+        message: 'Waiting for signaling connection...',
+      });
+      return;
+    }
+
+    setJoining(true);
+    try {
+      if (roomSummary?.requiresPasscode) {
+        await verifyRoomPasscode(normalizedRoomId, passcodeInput);
+      }
+
+      socket.emit(
+        'room:join',
+        {
+          roomId: normalizedRoomId,
+          passcode: passcodeInput || undefined,
+          mediaState: media.mediaState,
+        },
+        (res: {
+          ok: boolean;
+          status?: 'joined' | 'waiting';
+          error?: string;
+          room?: RoomSummary;
+          hostId?: string;
+          participants?: RoomParticipant[];
+          waiting?: WaitingGuest[];
+          messages?: ChatMessage[];
+        }) => {
+          setJoining(false);
+          if (!res?.ok) {
+            pushToast({
+              type: 'error',
+              title: 'Cannot Join Meeting',
+              message: res?.error || 'Room rejected join request.',
+            });
+            return;
+          }
+
+          if (res.status === 'waiting') {
+            setStage('waiting');
+            return;
+          }
+
+          joinedAtRef.current = Date.now();
+          if (res.room) setRoomSummary(res.room);
+          if (res.hostId) setHostId(res.hostId);
+          setParticipants(res.participants || []);
+          setWaiting(res.waiting || []);
+          setMessages(res.messages || []);
+          setStage('active');
+
+          for (const peer of res.participants || []) {
+            if (peer.userId !== userId) {
+              createPeerConnection(peer.userId, media.localStream);
+            }
+          }
+        }
+      );
+    } catch (err) {
+      setJoining(false);
+      pushToast({
+        type: 'error',
+        title: 'Verification Failed',
+        message: err instanceof Error ? err.message : 'Incorrect passcode.',
+      });
+    }
+  };
+
+  const emitMediaStateUpdate = (nextMediaState: typeof media.mediaState) => {
+    if (stage !== 'active' || !socket) return;
+    socket.emit('room:media-state', {
+      roomId: normalizedRoomId,
+      mediaState: nextMediaState,
+    });
+  };
+
+  const handleToggleAudio = () => {
+    const nextAudio = media.toggleAudio();
+    emitMediaStateUpdate({ ...media.mediaState, audioEnabled: nextAudio });
+  };
+
+  const handleToggleVideo = () => {
+    const nextVideo = media.toggleVideo();
+    emitMediaStateUpdate({ ...media.mediaState, videoEnabled: nextVideo });
+  };
+
+  const handleToggleScreenShare = async () => {
+    if (media.mediaState.screenSharing) {
+      const cameraTrack = media.stopScreenShare();
+      for (const engine of peerEnginesRef.current.values()) {
+        await engine.replaceTrack('video', cameraTrack, media.localStream || undefined);
+      }
+      emitMediaStateUpdate({ ...media.mediaState, screenSharing: false });
+      return;
+    }
+
+    const display = await media.startScreenShare();
+    const screenTrack = display?.getVideoTracks()[0];
+    if (!screenTrack) return;
+
+    for (const engine of peerEnginesRef.current.values()) {
+      await engine.replaceTrack('video', screenTrack, display);
+    }
+    emitMediaStateUpdate({ ...media.mediaState, screenSharing: true });
+
+    screenTrack.onended = () => {
+      const cameraTrack = media.stopScreenShare();
+      for (const engine of peerEnginesRef.current.values()) {
+        void engine.replaceTrack('video', cameraTrack, media.localStream || undefined);
+      }
+      emitMediaStateUpdate({
+        ...media.mediaState,
+        screenSharing: false,
+      });
+    };
+  };
+
+  const handleSwitchAudio = async (deviceId: string) => {
+    const track = await media.switchAudioInput(deviceId);
+    if (track) {
+      for (const engine of peerEnginesRef.current.values()) {
+        await engine.replaceTrack('audio', track, media.localStream || undefined);
+      }
+    }
+  };
+
+  const handleSwitchVideo = async (deviceId: string) => {
+    const track = await media.switchVideoInput(deviceId);
+    if (track && !media.mediaState.screenSharing) {
+      for (const engine of peerEnginesRef.current.values()) {
+        await engine.replaceTrack('video', track, media.localStream || undefined);
+      }
+    }
+  };
+
+  const handleLeaveMeeting = () => {
+    if (stage === 'active' && joinedAtRef.current) {
+      recordHistory({
+        id: `room-${normalizedRoomId}-${joinedAtRef.current}`,
+        kind: 'room',
+        targetId: normalizedRoomId,
+        title: roomSummary?.title || normalizedRoomId,
+        direction: hostId === userId ? 'hosted' : 'joined',
+        status: 'completed',
+        startedAt: joinedAtRef.current,
+        durationSec: Math.max(1, Math.floor((Date.now() - joinedAtRef.current) / 1000)),
+      });
+    }
+    socket?.emit('room:leave', { roomId: normalizedRoomId });
+    cleanupPeers();
+    media.stopAllMedia();
+    navigate('/');
+  };
+
+  const handleCopyInvite = async () => {
+    const url = `${window.location.origin}/room/${normalizedRoomId}`;
+    const ok = await copyTextToClipboard(url);
+    if (ok) {
+      setCopiedInvite(true);
+      setTimeout(() => setCopiedInvite(false), 2000);
+    }
+  };
+
+  const handleShareInvite = async () => {
+    const url = `${window.location.origin}/room/${normalizedRoomId}`;
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: roomSummary?.title || 'NEXORA Meeting',
+          text: `Join my NEXORA meeting (${normalizedRoomId})`,
+          url,
+        });
+        return;
+      } catch {
+        // Fallback to clipboard
+      }
+    }
+    await handleCopyInvite();
+  };
+
+  const handleSendMessage = (text: string) => {
+    socket?.emit('chat:send', { roomId: normalizedRoomId, text });
+  };
+
+  const toggleFullscreen = async () => {
+    try {
+      if (!document.fullscreenElement && containerRef.current) {
+        await containerRef.current.requestFullscreen();
+        setIsFullscreen(true);
+      } else if (document.fullscreenElement) {
+        await document.exitFullscreen();
+        setIsFullscreen(false);
+      }
+    } catch {
+      // Ignore
+    }
+  };
+
+  const openPanelTab = (tab: SideTab) => {
+    if (sidePanelOpen && activeTab === tab) {
+      setSidePanelOpen(false);
+      return;
+    }
+    setActiveTab(tab);
+    setSidePanelOpen(true);
+    if (tab === 'chat') {
+      setUnreadCount(0);
+    }
+  };
+
+  if (stage === 'loading') {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#070913] p-6 text-slate-200">
+        <NexoraLogo />
+        <p className="mt-4 text-sm text-slate-400">Verifying meeting room...</p>
+      </div>
+    );
+  }
+
+  if (stage === 'error') {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#070913] p-6 text-center text-slate-100">
+        <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0D1221] p-8">
+          <AlertTriangle className="mx-auto h-10 w-10 text-amber-400" />
+          <h1 className="mt-4 font-display text-xl font-semibold">Room Unavailable</h1>
+          <p className="mt-2 text-sm text-slate-400">{roomError}</p>
+          <div className="mt-6 flex justify-center gap-3">
+            <Link
+              to="/"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-500 transition-colors"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>Return to Dashboard</span>
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (stage === 'prejoin' || stage === 'waiting') {
+    return (
+      <div className="flex min-h-screen flex-col bg-[#070913] text-slate-100">
+        <header className="flex h-16 items-center justify-between border-b border-white/10 px-4 sm:px-8">
+          <Link to="/" onClick={handleLeaveMeeting}>
+            <NexoraLogo />
+          </Link>
+          <Link
+            to="/"
+            onClick={handleLeaveMeeting}
+            className="text-xs font-medium text-slate-400 hover:text-slate-100 transition-colors"
+          >
+            Back to Dashboard
+          </Link>
+        </header>
+
+        <main className="mx-auto flex w-full max-w-5xl flex-1 items-center px-4 py-8 sm:px-8">
+          <div className="grid w-full grid-cols-1 gap-8 lg:grid-cols-12 items-center">
+            <div className="space-y-4 lg:col-span-7">
+              <VideoTile
+                stream={media.localStream}
+                name={preferences.displayName}
+                isLocal
+                muted
+                audioEnabled={media.mediaState.audioEnabled}
+                videoEnabled={media.mediaState.videoEnabled}
+                className="aspect-video w-full"
+              />
+
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#0D1221] p-3.5">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleToggleAudio}
+                    className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors ${
+                      media.mediaState.audioEnabled
+                        ? 'border-white/10 bg-[#12182B] text-slate-100'
+                        : 'border-rose-500/40 bg-rose-500/20 text-rose-200'
+                    }`}
+                  >
+                    {media.mediaState.audioEnabled ? (
+                      <Mic className="h-4 w-4" />
+                    ) : (
+                      <MicOff className="h-4 w-4" />
+                    )}
+                    <span>{media.mediaState.audioEnabled ? 'Mic On' : 'Mic Muted'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleToggleVideo}
+                    className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-medium transition-colors ${
+                      media.mediaState.videoEnabled
+                        ? 'border-white/10 bg-[#12182B] text-slate-100'
+                        : 'border-rose-500/40 bg-rose-500/20 text-rose-200'
+                    }`}
+                  >
+                    {media.mediaState.videoEnabled ? (
+                      <Video className="h-4 w-4" />
+                    ) : (
+                      <VideoOff className="h-4 w-4" />
+                    )}
+                    <span>{media.mediaState.videoEnabled ? 'Cam On' : 'Cam Off'}</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <div className="hidden sm:flex items-center gap-2 text-xs text-slate-400">
+                    <span>Mic Level</span>
+                    <div className="h-1.5 w-20 overflow-hidden rounded-full bg-[#12182B]">
+                      <div
+                        className="h-full bg-cyan-400 transition-[width] duration-75"
+                        style={{ width: `${Math.min(100, Math.round(localMicLevel * 220))}%` }}
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDevicesOpen(true)}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#12182B] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-[#19213A]"
+                  >
+                    <Settings2 className="h-3.5 w-3.5" />
+                    <span>Devices</span>
+                  </button>
+                </div>
+              </div>
+
+              {media.permissionError && (
+                <p className="rounded-xl border border-amber-500/25 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
+                  {media.permissionError}
+                </p>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-white/10 bg-[#0D1221] p-6 sm:p-8 lg:col-span-5">
+              {stage === 'waiting' ? (
+                <div className="space-y-4 text-center">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-cyan-500/30 bg-cyan-500/10 text-cyan-300">
+                    <Lock className="h-5 w-5" />
+                  </div>
+                  <h1 className="font-display text-xl font-semibold">Waiting for Admission</h1>
+                  <p className="text-sm text-slate-400">
+                    The host has enabled a waiting room for{' '}
+                    <span className="font-medium text-slate-200">{roomSummary?.title}</span>.
+                    You will join automatically once admitted.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleLeaveMeeting}
+                    className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-white/10 bg-[#12182B] px-4 py-2.5 text-sm font-medium text-slate-200 hover:bg-[#19213A]"
+                  >
+                    Cancel & Return
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={(e) => void handleJoinMeeting(e)} className="space-y-5">
+                  <div>
+                    <p className="font-mono text-xs text-indigo-300">{normalizedRoomId}</p>
+                    <h1 className="mt-1 font-display text-2xl font-semibold text-slate-100">
+                      {roomSummary?.title || 'Ready to join'}
+                    </h1>
+                    <p className="mt-1.5 text-xs text-slate-400">
+                      {roomSummary?.participantCount || 0} participant(s) currently in room
+                      {roomSummary?.waitingRoomEnabled ? ' · Waiting room active' : ''}
+                    </p>
+                  </div>
+
+                  <div>
+                    <p className="mb-1 text-xs text-slate-400">Joining as</p>
+                    <p className="rounded-xl border border-white/10 bg-[#12182B] px-3.5 py-2.5 text-sm font-medium text-slate-100">
+                      {preferences.displayName}
+                    </p>
+                  </div>
+
+                  {roomSummary?.requiresPasscode && (
+                    <div>
+                      <label
+                        htmlFor="join-passcode"
+                        className="mb-1.5 block text-xs font-medium text-slate-300"
+                      >
+                        Room Passcode Required
+                      </label>
+                      <input
+                        id="join-passcode"
+                        type="password"
+                        required
+                        value={passcodeInput}
+                        onChange={(e) => setPasscodeInput(e.target.value)}
+                        placeholder="Enter room passcode"
+                        className="min-h-[44px] w-full rounded-xl border border-white/10 bg-[#12182B] px-3.5 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none"
+                      />
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={joining || socketStatus !== 'connected'}
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50 transition-colors"
+                  >
+                    <Video className="h-4 w-4" />
+                    <span>{joining ? 'Joining...' : 'Join Meeting'}</span>
+                  </button>
+                </form>
+              )}
+            </div>
+          </div>
+        </main>
+
+        <DeviceSettingsPanel
+          open={devicesOpen}
+          onClose={() => setDevicesOpen(false)}
+          audioInputs={media.audioInputs}
+          videoInputs={media.videoInputs}
+          audioOutputs={media.audioOutputs}
+          selectedAudioInput={media.selectedAudioInput}
+          selectedVideoInput={media.selectedVideoInput}
+          selectedAudioOutput={media.selectedAudioOutput}
+          onSelectAudioInput={(id) => void handleSwitchAudio(id)}
+          onSelectVideoInput={(id) => void handleSwitchVideo(id)}
+          onSelectAudioOutput={media.setAudioOutput}
+        />
+      </div>
+    );
+  }
+
+  // Active Full-Screen Meeting Room
+  const remoteParticipants = participants.filter((p) => p.userId !== userId);
+  const totalTiles = 1 + remoteParticipants.length;
+  const gridColsClass =
+    totalTiles === 1
+      ? 'grid-cols-1 max-w-4xl mx-auto'
+      : totalTiles === 2
+        ? 'grid-cols-1 md:grid-cols-2'
+        : totalTiles <= 4
+          ? 'grid-cols-1 sm:grid-cols-2'
+          : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3';
+
+  const localDisplayStream = media.mediaState.screenSharing
+    ? media.screenStream
+    : media.localStream;
+
+  const firstQuality = Object.values(peerQualities)[0];
+
+  return (
+    <div
+      ref={containerRef}
+      className="flex h-screen flex-col overflow-hidden bg-[#070913] text-slate-100"
+    >
+      {/* Top Meeting Header */}
+      <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-white/10 bg-[#0B0F1A]/95 px-3 sm:px-5">
+        <div className="flex min-w-0 items-center gap-3">
+          <NexoraLogo compact />
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-xs sm:text-sm">
+              <span className="truncate font-medium text-slate-100">
+                {roomSummary?.title || 'Meeting Room'}
+              </span>
+              {locked && <Lock className="h-3.5 w-3.5 shrink-0 text-amber-400" />}
+            </div>
+            <div className="flex items-center gap-2 text-[11px] text-slate-400">
+              <span className="font-mono">{normalizedRoomId}</span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono tabular-nums">{formatDuration(elapsedSec)}</span>
+              {firstQuality && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 text-emerald-400">
+                    <Signal className="h-3 w-3" />
+                    <span className="capitalize">{firstQuality.tier}</span>
+                  </span>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void handleCopyInvite()}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#12182B] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#19213A] transition-colors whitespace-nowrap"
+          >
+            {copiedInvite ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                <span className="hidden sm:inline">Invite Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Copy Invite</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleShareInvite()}
+            aria-label="Share invitation"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#12182B] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#19213A] transition-colors"
+          >
+            <Share2 className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen()}
+            aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+            className="hidden sm:inline-flex min-h-[36px] items-center rounded-xl border border-white/10 bg-[#12182B] px-2.5 py-1.5 text-slate-200 hover:bg-[#19213A] transition-colors"
+          >
+            {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+          </button>
+        </div>
+      </header>
+
+      {/* Main Content Area: Video Grid + Optional Side Panel */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        <div className="flex-1 overflow-y-auto p-3 sm:p-5">
+          <div className={`grid h-full w-full gap-3 sm:gap-4 ${gridColsClass}`}>
+            <VideoTile
+              stream={localDisplayStream}
+              name={preferences.displayName}
+              isLocal
+              muted
+              isHost={hostId === userId}
+              audioEnabled={media.mediaState.audioEnabled}
+              videoEnabled={media.mediaState.videoEnabled}
+              screenSharing={media.mediaState.screenSharing}
+              className="min-h-[200px]"
+            />
+
+            {remoteParticipants.map((peer) => (
+              <VideoTile
+                key={peer.userId}
+                stream={remoteStreams[peer.userId] || null}
+                name={peer.displayName}
+                isHost={peer.isHost}
+                audioEnabled={peer.mediaState.audioEnabled}
+                videoEnabled={peer.mediaState.videoEnabled}
+                screenSharing={peer.mediaState.screenSharing}
+                audioOutputId={media.selectedAudioOutput}
+                className="min-h-[200px]"
+              />
+            ))}
+          </div>
+        </div>
+
+        {/* Responsive Side Drawer / Panel */}
+        {sidePanelOpen && (
+          <aside className="fixed inset-y-14 right-0 z-30 flex w-full max-w-xs flex-col border-l border-white/10 bg-[#0B0F1A] shadow-2xl sm:w-80 lg:static lg:inset-auto">
+            <div className="grid grid-cols-2 border-b border-white/10 p-1.5">
+              <button
+                type="button"
+                onClick={() => openPanelTab('chat')}
+                className={`rounded-lg py-1.5 text-xs font-medium transition-colors ${
+                  activeTab === 'chat'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                Chat
+              </button>
+              <button
+                type="button"
+                onClick={() => openPanelTab('participants')}
+                className={`rounded-lg py-1.5 text-xs font-medium transition-colors ${
+                  activeTab === 'participants'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                People ({participants.length})
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1">
+              {activeTab === 'chat' ? (
+                <RoomChatPanel
+                  messages={messages}
+                  currentUserId={userId}
+                  onSendMessage={handleSendMessage}
+                  onClose={() => setSidePanelOpen(false)}
+                />
+              ) : (
+                <RoomParticipantsPanel
+                  participants={participants}
+                  waiting={waiting}
+                  currentUserId={userId}
+                  isHost={hostId === userId}
+                  locked={locked}
+                  onToggleLock={() =>
+                    socket?.emit('room:lock', {
+                      roomId: normalizedRoomId,
+                      locked: !locked,
+                    })
+                  }
+                  onAdmitGuest={(targetUserId) =>
+                    socket?.emit('room:admit', { roomId: normalizedRoomId, targetUserId })
+                  }
+                  onDenyGuest={(targetUserId) =>
+                    socket?.emit('room:deny-waiting', {
+                      roomId: normalizedRoomId,
+                      targetUserId,
+                    })
+                  }
+                  onKickParticipant={(targetUserId) =>
+                    socket?.emit('room:kick', { roomId: normalizedRoomId, targetUserId })
+                  }
+                  onEndMeetingForAll={() =>
+                    socket?.emit('room:end-all', { roomId: normalizedRoomId })
+                  }
+                />
+              )}
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {/* Bottom Meeting Controls Dock */}
+      <footer className="flex shrink-0 items-center justify-center border-t border-white/10 bg-[#0B0F1A]/95 px-3 py-2.5 sm:px-6 sm:py-3">
+        <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
+          <button
+            type="button"
+            onClick={handleToggleAudio}
+            aria-label={media.mediaState.audioEnabled ? 'Mute microphone' : 'Unmute microphone'}
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+              media.mediaState.audioEnabled
+                ? 'border-white/10 bg-[#141A2E] text-slate-100 hover:bg-[#1B233D]'
+                : 'border-rose-500/40 bg-rose-500/20 text-rose-200'
+            }`}
+          >
+            {media.mediaState.audioEnabled ? (
+              <Mic className="h-4 w-4" />
+            ) : (
+              <MicOff className="h-4 w-4" />
+            )}
+            <span className="hidden md:inline">
+              {media.mediaState.audioEnabled ? 'Mute' : 'Unmute'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleVideo}
+            aria-label={media.mediaState.videoEnabled ? 'Turn off camera' : 'Turn on camera'}
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+              media.mediaState.videoEnabled
+                ? 'border-white/10 bg-[#141A2E] text-slate-100 hover:bg-[#1B233D]'
+                : 'border-rose-500/40 bg-rose-500/20 text-rose-200'
+            }`}
+          >
+            {media.mediaState.videoEnabled ? (
+              <Video className="h-4 w-4" />
+            ) : (
+              <VideoOff className="h-4 w-4" />
+            )}
+            <span className="hidden md:inline">
+              {media.mediaState.videoEnabled ? 'Camera' : 'Start Video'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleToggleScreenShare()}
+            aria-label={media.mediaState.screenSharing ? 'Stop sharing screen' : 'Share screen'}
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+              media.mediaState.screenSharing
+                ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-200'
+                : 'border-white/10 bg-[#141A2E] text-slate-100 hover:bg-[#1B233D]'
+            }`}
+          >
+            {media.mediaState.screenSharing ? (
+              <MonitorOff className="h-4 w-4" />
+            ) : (
+              <Monitor className="h-4 w-4" />
+            )}
+            <span className="hidden md:inline">
+              {media.mediaState.screenSharing ? 'Stop Share' : 'Share'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openPanelTab('chat')}
+            aria-label="Toggle chat panel"
+            className={`relative inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+              sidePanelOpen && activeTab === 'chat'
+                ? 'border-indigo-500/50 bg-indigo-500/20 text-indigo-200'
+                : 'border-white/10 bg-[#141A2E] text-slate-100 hover:bg-[#1B233D]'
+            }`}
+          >
+            <MessageSquare className="h-4 w-4" />
+            <span className="hidden md:inline">Chat</span>
+            {unreadCount > 0 && (
+              <span className="font-mono text-[11px] font-semibold text-cyan-300">
+                ({unreadCount})
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openPanelTab('participants')}
+            aria-label="Toggle participants panel"
+            className={`relative inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+              sidePanelOpen && activeTab === 'participants'
+                ? 'border-indigo-500/50 bg-indigo-500/20 text-indigo-200'
+                : 'border-white/10 bg-[#141A2E] text-slate-100 hover:bg-[#1B233D]'
+            }`}
+          >
+            <Users className="h-4 w-4" />
+            <span className="hidden md:inline">People</span>
+            {waiting.length > 0 && (
+              <span className="font-mono text-[11px] font-semibold text-cyan-300">
+                +{waiting.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDevicesOpen(true)}
+            aria-label="Audio and video devices"
+            className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-white/10 bg-[#141A2E] px-3 py-2 text-slate-200 hover:bg-[#1B233D] transition-colors"
+          >
+            <Settings2 className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleLeaveMeeting}
+            aria-label="Leave meeting"
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-xs sm:text-sm font-medium text-white hover:bg-rose-500 transition-colors whitespace-nowrap"
+          >
+            <PhoneOff className="h-4 w-4" />
+            <span>Leave</span>
+          </button>
+        </div>
+      </footer>
+
+      <DeviceSettingsPanel
+        open={devicesOpen}
+        onClose={() => setDevicesOpen(false)}
+        audioInputs={media.audioInputs}
+        videoInputs={media.videoInputs}
+        audioOutputs={media.audioOutputs}
+        selectedAudioInput={media.selectedAudioInput}
+        selectedVideoInput={media.selectedVideoInput}
+        selectedAudioOutput={media.selectedAudioOutput}
+        onSelectAudioInput={(id) => void handleSwitchAudio(id)}
+        onSelectVideoInput={(id) => void handleSwitchVideo(id)}
+        onSelectAudioOutput={media.setAudioOutput}
+      />
+    </div>
+  );
+};

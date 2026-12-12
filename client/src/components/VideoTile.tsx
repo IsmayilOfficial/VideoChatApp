@@ -1,0 +1,151 @@
+import React, { useEffect, useRef } from 'react';
+import { Mic, MicOff, Monitor, PictureInPicture2, VideoOff } from 'lucide-react';
+import { useAudioLevel } from '../hooks/useAudioLevel';
+import { getInitials } from '../utils/formatters';
+
+interface VideoTileProps {
+  stream: MediaStream | null;
+  name: string;
+  isLocal?: boolean;
+  muted?: boolean;
+  audioEnabled?: boolean;
+  videoEnabled?: boolean;
+  screenSharing?: boolean;
+  isHost?: boolean;
+  audioOutputId?: string;
+  compact?: boolean;
+  className?: string;
+}
+
+export const VideoTile: React.FC<VideoTileProps> = ({
+  stream,
+  name,
+  isLocal = false,
+  muted = false,
+  audioEnabled = true,
+  videoEnabled = true,
+  screenSharing = false,
+  isHost = false,
+  audioOutputId,
+  compact = false,
+  className = '',
+}) => {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const { isSpeaking } = useAudioLevel(stream, audioEnabled);
+
+  const hasLiveVideoTrack =
+    Boolean(stream) &&
+    stream!.getVideoTracks().some((t) => t.readyState === 'live') &&
+    (videoEnabled || screenSharing);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!el) return;
+    if (el.srcObject !== stream) {
+      el.srcObject = stream || null;
+    }
+    if (audioOutputId && !muted) {
+      const sinkEl = el as HTMLVideoElement & { setSinkId?: (id: string) => Promise<void> };
+      if (typeof sinkEl.setSinkId === 'function') {
+        void sinkEl.setSinkId(audioOutputId).catch(() => {});
+      }
+    }
+  }, [stream, audioOutputId, muted]);
+
+  const supportsPiP =
+    !isLocal &&
+    hasLiveVideoTrack &&
+    typeof document !== 'undefined' &&
+    Boolean(document.pictureInPictureEnabled);
+
+  const handleTogglePiP = async () => {
+    const el = videoRef.current;
+    if (!el) return;
+    try {
+      if (document.pictureInPictureElement === el) {
+        await document.exitPictureInPicture();
+      } else if (document.pictureInPictureEnabled) {
+        await el.requestPictureInPicture();
+      }
+    } catch {
+      // Ignore PiP rejection
+    }
+  };
+
+  return (
+    <div
+      className={`relative overflow-hidden rounded-2xl border bg-[#0B1020] transition-colors duration-150 ${
+        isSpeaking && audioEnabled
+          ? 'border-cyan-400/75 ring-2 ring-cyan-400/25'
+          : 'border-white/10'
+      } ${className}`}
+    >
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted={muted || isLocal}
+        className={`h-full w-full object-cover ${
+          isLocal && !screenSharing ? '-scale-x-100' : ''
+        } ${hasLiveVideoTrack ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+      />
+
+      {!hasLiveVideoTrack && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0C1224] p-4">
+          <div
+            className={`flex items-center justify-center rounded-full border border-indigo-400/30 bg-indigo-500/15 font-display font-semibold text-indigo-200 ${
+              compact ? 'h-14 w-14 text-lg' : 'h-20 w-20 text-2xl'
+            }`}
+          >
+            {getInitials(name)}
+          </div>
+          {!compact && (
+            <div className="mt-3 flex items-center gap-1.5 text-xs text-slate-400">
+              <VideoOff className="h-3.5 w-3.5" />
+              <span>Camera off</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Measured contrast scrim for name & audio indicator */}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/80 via-black/35 to-transparent" />
+
+      <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 px-3.5 py-2.5">
+        <div className="flex min-w-0 items-center gap-2 text-xs text-slate-100">
+          <span className="truncate font-medium">{name}</span>
+          {isLocal && <span className="text-slate-400">· You</span>}
+          {isHost && <span className="text-indigo-300">· Host</span>}
+          {screenSharing && (
+            <span className="inline-flex items-center gap-1 text-cyan-300">
+              <Monitor className="h-3 w-3" />
+              <span>Sharing</span>
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {supportsPiP && (
+            <button
+              type="button"
+              onClick={handleTogglePiP}
+              aria-label="Picture in picture"
+              title="Picture in Picture"
+              className="rounded-lg bg-black/50 p-1.5 text-slate-200 hover:bg-black/75 transition-colors"
+            >
+              <PictureInPicture2 className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <span
+            title={audioEnabled ? 'Microphone active' : 'Microphone muted'}
+            className={`flex h-6 w-6 items-center justify-center rounded-lg ${
+              audioEnabled ? 'bg-black/45 text-slate-100' : 'bg-rose-500/20 text-rose-300'
+            }`}
+          >
+            {audioEnabled ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+};

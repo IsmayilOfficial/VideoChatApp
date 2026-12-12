@@ -1,0 +1,87 @@
+import { z } from 'zod';
+
+export const createSessionSchema = z.object({
+  displayName: z.string().trim().min(1, 'Display name is required').max(48),
+  userId: z
+    .string()
+    .regex(/^NX-[A-Z0-9]{4}-[A-Z0-9]{4}$/)
+    .optional(),
+});
+
+export const createRoomSchema = z.object({
+  title: z.string().trim().max(80).optional(),
+  waitingRoomEnabled: z.boolean().optional().default(false),
+  passcode: z.string().trim().max(32).optional(),
+});
+
+export const verifyRoomSchema = z.object({
+  passcode: z.string().trim().max(32).optional(),
+});
+
+export const roomIdParamSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z0-9-]{4,32}$/, 'Invalid room identifier format');
+
+export const callInitiateSchema = z.object({
+  targetUserId: z.string().regex(/^NX-[A-Z0-9]{4}-[A-Z0-9]{4}$/, 'Invalid NEXORA ID format'),
+});
+
+export const callIdSchema = z.object({
+  callId: z.string().uuid('Invalid call ID'),
+});
+
+export const mediaStateSchema = z.object({
+  audioEnabled: z.boolean(),
+  videoEnabled: z.boolean(),
+  screenSharing: z.boolean(),
+});
+
+export const roomJoinSchema = z.object({
+  roomId: roomIdParamSchema,
+  passcode: z.string().trim().max(32).optional(),
+  mediaState: mediaStateSchema.optional(),
+});
+
+export const roomHostActionSchema = z.object({
+  roomId: roomIdParamSchema,
+  targetUserId: z.string().regex(/^NX-[A-Z0-9]{4}-[A-Z0-9]{4}$/),
+});
+
+export const roomLockSchema = z.object({
+  roomId: roomIdParamSchema,
+  locked: z.boolean(),
+});
+
+export const roomMediaUpdateSchema = z.object({
+  roomId: roomIdParamSchema,
+  mediaState: mediaStateSchema,
+});
+
+export const chatSendSchema = z.object({
+  roomId: roomIdParamSchema,
+  text: z.string().trim().min(1).max(1000),
+});
+
+export const webrtcSdpSchema = z.object({
+  targetUserId: z.string().regex(/^NX-[A-Z0-9]{4}-[A-Z0-9]{4}$/),
+  callId: z.string().uuid().optional(),
+  roomId: roomIdParamSchema.optional(),
+  sdp: z.object({
+    type: z.enum(['offer', 'answer', 'pranswer', 'rollback']),
+    sdp: z.string().max(65536).optional(),
+  }),
+});
+
+export const webrtcIceSchema = z.object({
+  targetUserId: z.string().regex(/^NX-[A-Z0-9]{4}-[A-Z0-9]{4}$/),
+  callId: z.string().uuid().optional(),
+  roomId: roomIdParamSchema.optional(),
+  candidate: z.object({
+    candidate: z.string().max(4096).optional(),
+    sdpMid: z.string().max(128).nullable().optional(),
+    sdpMLineIndex: z.number().int().min(0).max(64).nullable().optional(),
+    usernameFragment: z.string().max(256).nullable().optional(),
+  }),
+});

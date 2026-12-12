@@ -1,0 +1,722 @@
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { io, Socket } from 'socket.io-client';
+import { createSession, fetchIceConfig } from '../services/api';
+import {
+  appendCallHistory,
+  clearCallHistory,
+  loadCallHistory,
+  loadPreferences,
+  savePreferences,
+} from '../services/storage';
+import {
+  CallHistoryEntry,
+  ConnectionQualityMetrics,
+  DirectCallPhase,
+  IceConfiguration,
+  IncomingCallPayload,
+  SocketConnectionStatus,
+  ToastItem,
+  UserPreferences,
+} from '../types/nexora';
+import { PeerEngine } from '../webrtc/PeerEngine';
+import { useMediaDevices } from '../hooks/useMediaDevices';
+
+interface ActiveDirectPeer {
+  callId: string;
+  peerUserId: string;
+  peerName: string;
+  direction: 'outgoing' | 'incoming';
+  startedAt: number;
+}
+
+interface NexoraContextValue {
+  sessionToken: string | null;
+  userId: string;
+  preferences: UserPreferences;
+  updatePreferences: (patch: Partial<UserPreferences>) => Promise<void>;
+  socket: Socket | null;
+  socketStatus: SocketConnectionStatus;
+  iceConfig: IceConfiguration;
+  history: CallHistoryEntry[];
+  recordHistory: (entry: CallHistoryEntry) => void;
+  clearHistory: () => void;
+  toasts: ToastItem[];
+  pushToast: (toast: Omit<ToastItem, 'id'>) => void;
+  dismissToast: (id: string) => void;
+
+  // Direct 1:1 Call Lifecycle
+  directCallPhase: DirectCallPhase;
+  activeDirectPeer: ActiveDirectPeer | null;
+  incomingCall: IncomingCallPayload | null;
+  directRemoteStream: MediaStream | null;
+  directConnectionState: RTCPeerConnectionState;
+  directQuality: ConnectionQualityMetrics;
+  directCallDurationSec: number;
+  directMedia: ReturnType<typeof useMediaDevices>;
+  initiateDirectCall: (targetUserId: string) => Promise<void>;
+  acceptDirectCall: () => Promise<void>;
+  rejectDirectCall: () => void;
+  cancelDirectCall: () => void;
+  endDirectCall: () => void;
+  toggleDirectScreenShare: () => Promise<void>;
+}
+
+const NexoraContext = createContext<NexoraContextValue | null>(null);
+
+const DEFAULT_ICE: IceConfiguration = {
+  iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+  iceTransportPolicy: 'all',
+  turnConfigured: false,
+};
+
+export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [preferences, setPreferences] = useState<UserPreferences>(() => loadPreferences());
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
+  const [userId, setUserId] = useState<string>(() => preferences.userId || '');
+  const [socketStatus, setSocketStatus] = useState<SocketConnectionStatus>('connecting');
+  const [iceConfig, setIceConfig] = useState<IceConfiguration>(DEFAULT_ICE);
+  const [history, setHistory] = useState<CallHistoryEntry[]>(() => loadCallHistory());
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  const [directCallPhase, setDirectCallPhase] = useState<DirectCallPhase>('idle');
+  const [activeDirectPeer, setActiveDirectPeer] = useState<ActiveDirectPeer | null>(null);
+  const [incomingCall, setIncomingCall] = useState<IncomingCallPayload | null>(null);
+  const [directRemoteStream, setDirectRemoteStream] = useState<MediaStream | null>(null);
+  const [directConnectionState, setDirectConnectionState] =
+    useState<RTCPeerConnectionState>('new');
+  const [directQuality, setDirectQuality] = useState<ConnectionQualityMetrics>({
+    tier: 'unknown',
+    rttMs: null,
+    packetLossPct: null,
+    bitrateKbps: null,
+  });
+  const [directCallDurationSec, setDirectCallDurationSec] = useState(0);
+
+  const [socketInstance, setSocketInstance] = useState<Socket | null>(null);
+  const socketRef = useRef<Socket | null>(null);
+  const peerEngineRef = useRef<PeerEngine | null>(null);
+  const directCallPhaseRef = useRef<DirectCallPhase>('idle');
+  const activeDirectPeerRef = useRef<ActiveDirectPeer | null>(null);
+  const incomingCallRef = useRef<IncomingCallPayload | null>(null);
+  const iceConfigRef = useRef<IceConfiguration>(DEFAULT_ICE);
+
+  directCallPhaseRef.current = directCallPhase;
+  activeDirectPeerRef.current = activeDirectPeer;
+  incomingCallRef.current = incomingCall;
+  iceConfigRef.current = iceConfig;
+
+  const directMedia = useMediaDevices({
+    audioInput: preferences.preferredAudioInput,
+    videoInput: preferences.preferredVideoInput,
+    audioOutput: preferences.preferredAudioOutput,
+    noiseSuppression: preferences.noiseSuppression,
+    echoCancellation: preferences.echoCancellation,
+  });
+
+  const pushToast = useCallback((toast: Omit<ToastItem, 'id'>) => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 4500);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const recordHistory = useCallback((entry: CallHistoryEntry) => {
+    setHistory(appendCallHistory(entry));
+  }, []);
+
+  const handleClearHistory = useCallback(() => {
+    clearCallHistory();
+    setHistory([]);
+  }, []);
+
+  const cleanupDirectCall = useCallback(
+    (finalStatus?: CallHistoryEntry['status']) => {
+      const active = activeDirectPeerRef.current;
+      if (active && finalStatus) {
+        const durationSec =
+          directCallPhaseRef.current === 'connected'
+            ? Math.max(1, Math.floor((Date.now() - active.startedAt) / 1000))
+            : 0;
+        recordHistory({
+          id: active.callId,
+          kind: 'direct',
+          targetId: active.peerUserId,
+          title: active.peerName || active.peerUserId,
+          direction: active.direction,
+          status: finalStatus,
+          startedAt: active.startedAt,
+          durationSec,
+        });
+      }
+
+      if (peerEngineRef.current) {
+        peerEngineRef.current.destroy();
+        peerEngineRef.current = null;
+      }
+      directMedia.stopAllMedia();
+      setDirectCallPhase('idle');
+      setActiveDirectPeer(null);
+      setIncomingCall(null);
+      setDirectRemoteStream(null);
+      setDirectConnectionState('new');
+      setDirectCallDurationSec(0);
+      setDirectQuality({
+        tier: 'unknown',
+        rttMs: null,
+        packetLossPct: null,
+        bitrateKbps: null,
+      });
+    },
+    [directMedia, recordHistory]
+  );
+
+  // Duration ticker while direct call is connected
+  useEffect(() => {
+    if (directCallPhase !== 'connected' || !activeDirectPeer) {
+      setDirectCallDurationSec(0);
+      return;
+    }
+    const timer = setInterval(() => {
+      setDirectCallDurationSec(Math.floor((Date.now() - activeDirectPeer.startedAt) / 1000));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [directCallPhase, activeDirectPeer]);
+
+  const setupPeerEngine = useCallback(
+    (params: {
+      callId: string;
+      peerUserId: string;
+      polite: boolean;
+      localStream: MediaStream | null;
+      initiateOffer: boolean;
+    }) => {
+      if (peerEngineRef.current) {
+        peerEngineRef.current.destroy();
+      }
+      const engine = new PeerEngine({
+        iceServers: iceConfigRef.current.iceServers as RTCIceServer[],
+        polite: params.polite,
+        localStream: params.localStream,
+        callbacks: {
+          onSignalSdp: (sdp) => {
+            const eventName = sdp.type === 'offer' ? 'webrtc:offer' : 'webrtc:answer';
+            socketRef.current?.emit(eventName, {
+              targetUserId: params.peerUserId,
+              callId: params.callId,
+              sdp,
+            });
+          },
+          onIceCandidate: (candidate) => {
+            socketRef.current?.emit('webrtc:ice-candidate', {
+              targetUserId: params.peerUserId,
+              callId: params.callId,
+              candidate,
+            });
+          },
+          onRemoteStream: (stream) => {
+            setDirectRemoteStream(new MediaStream(stream.getTracks()));
+          },
+          onConnectionStateChange: (state) => {
+            setDirectConnectionState(state);
+            if (state === 'connected') {
+              setDirectCallPhase('connected');
+            } else if (state === 'failed') {
+              pushToast({
+                type: 'error',
+                title: 'Connection Lost',
+                message: 'WebRTC media connection failed. Check network or TURN configuration.',
+              });
+            }
+          },
+          onQualityUpdate: (metrics) => {
+            setDirectQuality(metrics);
+          },
+        },
+      });
+      peerEngineRef.current = engine;
+      if (params.initiateOffer) {
+        void engine.createAndSendOffer();
+      }
+      return engine;
+    },
+    [pushToast]
+  );
+
+  // Initialize session and Socket.IO
+  const connectWithSession = useCallback(
+    async (displayName: string, requestedId?: string) => {
+      setSocketStatus('connecting');
+      try {
+        const session = await createSession(displayName, requestedId);
+        setSessionToken(session.token);
+        setUserId(session.userId);
+        setPreferences((prev) => {
+          const next = { ...prev, userId: session.userId, displayName: session.displayName };
+          savePreferences(next);
+          return next;
+        });
+
+        try {
+          const ice = await fetchIceConfig(session.token);
+          setIceConfig(ice);
+        } catch {
+          // Keep fallback STUN
+        }
+
+        if (socketRef.current) {
+          socketRef.current.disconnect();
+          socketRef.current = null;
+        }
+
+        const socketUrl = import.meta.env.VITE_SOCKET_URL || undefined;
+        const socket = io(socketUrl, {
+          auth: { token: session.token },
+          transports: ['websocket', 'polling'],
+          reconnection: true,
+          reconnectionAttempts: Infinity,
+          reconnectionDelay: 1000,
+          reconnectionDelayMax: 5000,
+        });
+
+        socket.on('connect', () => {
+          setSocketStatus('connected');
+        });
+
+        socket.on('disconnect', () => {
+          setSocketStatus('disconnected');
+        });
+
+        socket.io.on('reconnect_attempt', () => {
+          setSocketStatus('reconnecting');
+        });
+
+        socket.io.on('reconnect', () => {
+          setSocketStatus('connected');
+          pushToast({
+            type: 'success',
+            title: 'Connection Restored',
+            message: 'Signaling channel reconnected.',
+          });
+        });
+
+        socket.on('session:ready', (data: { userId: string; displayName: string }) => {
+          setUserId(data.userId);
+        });
+
+        // Direct Call Signaling Listeners
+        socket.on('call:incoming', (payload: IncomingCallPayload) => {
+          if (directCallPhaseRef.current !== 'idle') {
+            socket.emit('call:reject', { callId: payload.callId });
+            return;
+          }
+          setIncomingCall(payload);
+          setDirectCallPhase('incoming_ringing');
+        });
+
+        socket.on(
+          'call:accepted',
+          async (payload: { callId: string; byUserId: string; byName: string }) => {
+            const active = activeDirectPeerRef.current;
+            if (!active || active.callId !== payload.callId) return;
+
+            setActiveDirectPeer({
+              ...active,
+              peerName: payload.byName || active.peerName,
+              startedAt: Date.now(),
+            });
+            setDirectCallPhase('connecting');
+
+            const stream = directMedia.localStream || (await directMedia.startMedia());
+            setupPeerEngine({
+              callId: payload.callId,
+              peerUserId: payload.byUserId,
+              polite: false,
+              localStream: stream,
+              initiateOffer: true,
+            });
+          }
+        );
+
+        socket.on('call:rejected', (payload: { callId: string }) => {
+          if (activeDirectPeerRef.current?.callId !== payload.callId) return;
+          pushToast({
+            type: 'warning',
+            title: 'Call Declined',
+            message: 'The recipient declined your call.',
+          });
+          cleanupDirectCall('rejected');
+        });
+
+        socket.on('call:cancelled', (payload: { callId: string }) => {
+          if (incomingCallRef.current?.callId !== payload.callId) return;
+          recordHistory({
+            id: payload.callId,
+            kind: 'direct',
+            targetId: incomingCallRef.current.fromUserId,
+            title: incomingCallRef.current.fromName,
+            direction: 'incoming',
+            status: 'missed',
+            startedAt: incomingCallRef.current.createdAt,
+            durationSec: 0,
+          });
+          pushToast({
+            type: 'info',
+            title: 'Call Cancelled',
+            message: `${incomingCallRef.current.fromName} cancelled the call.`,
+          });
+          cleanupDirectCall();
+        });
+
+        socket.on('call:timeout', (payload: { callId: string }) => {
+          if (
+            activeDirectPeerRef.current?.callId !== payload.callId &&
+            incomingCallRef.current?.callId !== payload.callId
+          ) {
+            return;
+          }
+          if (incomingCallRef.current?.callId === payload.callId) {
+            recordHistory({
+              id: payload.callId,
+              kind: 'direct',
+              targetId: incomingCallRef.current.fromUserId,
+              title: incomingCallRef.current.fromName,
+              direction: 'incoming',
+              status: 'missed',
+              startedAt: incomingCallRef.current.createdAt,
+              durationSec: 0,
+            });
+          }
+          pushToast({
+            type: 'warning',
+            title: 'No Answer',
+            message: 'The call timed out without an answer.',
+          });
+          cleanupDirectCall('timeout');
+        });
+
+        socket.on('call:ended', (payload: { callId: string; reason?: string }) => {
+          if (activeDirectPeerRef.current?.callId !== payload.callId) return;
+          pushToast({
+            type: 'info',
+            title: payload.reason === 'peer_disconnected' ? 'Peer Disconnected' : 'Call Ended',
+            message:
+              payload.reason === 'peer_disconnected'
+                ? 'The remote participant disconnected.'
+                : 'The call has ended.',
+          });
+          cleanupDirectCall('completed');
+        });
+
+        socket.on(
+          'call:missed',
+          (payload: { fromUserId: string; fromName: string; timestamp: number }) => {
+            recordHistory({
+              id: `missed-${payload.timestamp}`,
+              kind: 'direct',
+              targetId: payload.fromUserId,
+              title: payload.fromName,
+              direction: 'incoming',
+              status: 'missed',
+              startedAt: payload.timestamp,
+              durationSec: 0,
+            });
+            pushToast({
+              type: 'info',
+              title: 'Missed Call',
+              message: `${payload.fromName} tried calling while you were busy.`,
+            });
+          }
+        );
+
+        socket.on(
+          'webrtc:offer',
+          async (payload: {
+            fromUserId: string;
+            callId?: string;
+            roomId?: string;
+            sdp: RTCSessionDescriptionInit;
+          }) => {
+            if (payload.roomId) return; // Handled by Room page
+            if (
+              !payload.callId ||
+              activeDirectPeerRef.current?.callId !== payload.callId ||
+              !peerEngineRef.current
+            ) {
+              return;
+            }
+            await peerEngineRef.current.handleRemoteSdp(payload.sdp);
+          }
+        );
+
+        socket.on(
+          'webrtc:answer',
+          async (payload: {
+            fromUserId: string;
+            callId?: string;
+            roomId?: string;
+            sdp: RTCSessionDescriptionInit;
+          }) => {
+            if (payload.roomId) return;
+            if (
+              !payload.callId ||
+              activeDirectPeerRef.current?.callId !== payload.callId ||
+              !peerEngineRef.current
+            ) {
+              return;
+            }
+            await peerEngineRef.current.handleRemoteSdp(payload.sdp);
+          }
+        );
+
+        socket.on(
+          'webrtc:ice-candidate',
+          async (payload: {
+            fromUserId: string;
+            callId?: string;
+            roomId?: string;
+            candidate: RTCIceCandidateInit;
+          }) => {
+            if (payload.roomId) return;
+            if (
+              !payload.callId ||
+              activeDirectPeerRef.current?.callId !== payload.callId ||
+              !peerEngineRef.current
+            ) {
+              return;
+            }
+            await peerEngineRef.current.handleRemoteIceCandidate(payload.candidate);
+          }
+        );
+
+        socketRef.current = socket;
+        setSocketInstance(socket);
+      } catch (err) {
+        setSocketStatus('disconnected');
+        pushToast({
+          type: 'error',
+          title: 'Session Error',
+          message: err instanceof Error ? err.message : 'Unable to establish NEXORA session.',
+        });
+      }
+    },
+    [cleanupDirectCall, directMedia, pushToast, recordHistory, setupPeerEngine]
+  );
+
+  useEffect(() => {
+    void connectWithSession(preferences.displayName, preferences.userId);
+    return () => {
+      socketRef.current?.disconnect();
+      socketRef.current = null;
+    };
+    // Initial boot only
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const updatePreferences = useCallback(
+    async (patch: Partial<UserPreferences>) => {
+      const next = { ...preferences, ...patch };
+      setPreferences(next);
+      savePreferences(next);
+      if (patch.displayName && patch.displayName.trim() !== preferences.displayName) {
+        await connectWithSession(next.displayName, next.userId);
+      }
+    },
+    [connectWithSession, preferences]
+  );
+
+  const initiateDirectCall = useCallback(
+    async (targetUserId: string) => {
+      const normalized = targetUserId.trim().toUpperCase();
+      if (!socketRef.current || socketStatus !== 'connected') {
+        pushToast({
+          type: 'error',
+          title: 'Offline',
+          message: 'Signaling server is not connected yet.',
+        });
+        return;
+      }
+      if (!/^NX-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(normalized)) {
+        pushToast({
+          type: 'error',
+          title: 'Invalid Call ID',
+          message: 'Enter a valid NEXORA ID (example: NX-ABCD-1234).',
+        });
+        return;
+      }
+
+      await directMedia.startMedia();
+
+      socketRef.current.emit(
+        'call:initiate',
+        { targetUserId: normalized },
+        (res: { ok: boolean; callId?: string; error?: string }) => {
+          if (!res?.ok || !res.callId) {
+            directMedia.stopAllMedia();
+            pushToast({
+              type: 'warning',
+              title: 'Unable to Connect',
+              message: res?.error || 'Could not initiate call.',
+            });
+            return;
+          }
+          setActiveDirectPeer({
+            callId: res.callId,
+            peerUserId: normalized,
+            peerName: normalized,
+            direction: 'outgoing',
+            startedAt: Date.now(),
+          });
+          setDirectCallPhase('outgoing_ringing');
+        }
+      );
+    },
+    [directMedia, pushToast, socketStatus]
+  );
+
+  const acceptDirectCall = useCallback(async () => {
+    const incoming = incomingCallRef.current;
+    if (!incoming || !socketRef.current) return;
+
+    const stream = await directMedia.startMedia();
+    setActiveDirectPeer({
+      callId: incoming.callId,
+      peerUserId: incoming.fromUserId,
+      peerName: incoming.fromName,
+      direction: 'incoming',
+      startedAt: Date.now(),
+    });
+    setIncomingCall(null);
+    setDirectCallPhase('connecting');
+
+    setupPeerEngine({
+      callId: incoming.callId,
+      peerUserId: incoming.fromUserId,
+      polite: true,
+      localStream: stream,
+      initiateOffer: false,
+    });
+
+    socketRef.current.emit(
+      'call:accept',
+      { callId: incoming.callId },
+      (res: { ok: boolean; error?: string }) => {
+        if (!res?.ok) {
+          pushToast({
+            type: 'error',
+            title: 'Call Expired',
+            message: res?.error || 'The call is no longer available.',
+          });
+          cleanupDirectCall();
+        }
+      }
+    );
+  }, [cleanupDirectCall, directMedia, pushToast, setupPeerEngine]);
+
+  const rejectDirectCall = useCallback(() => {
+    const incoming = incomingCallRef.current;
+    if (!incoming) return;
+    socketRef.current?.emit('call:reject', { callId: incoming.callId });
+    recordHistory({
+      id: incoming.callId,
+      kind: 'direct',
+      targetId: incoming.fromUserId,
+      title: incoming.fromName,
+      direction: 'incoming',
+      status: 'rejected',
+      startedAt: incoming.createdAt,
+      durationSec: 0,
+    });
+    cleanupDirectCall();
+  }, [cleanupDirectCall, recordHistory]);
+
+  const cancelDirectCall = useCallback(() => {
+    const active = activeDirectPeerRef.current;
+    if (!active) return;
+    socketRef.current?.emit('call:cancel', { callId: active.callId });
+    cleanupDirectCall('cancelled');
+  }, [cleanupDirectCall]);
+
+  const endDirectCall = useCallback(() => {
+    const active = activeDirectPeerRef.current;
+    if (!active) {
+      cleanupDirectCall();
+      return;
+    }
+    socketRef.current?.emit('call:end', { callId: active.callId });
+    cleanupDirectCall('completed');
+  }, [cleanupDirectCall]);
+
+  const toggleDirectScreenShare = useCallback(async () => {
+    if (directMedia.mediaState.screenSharing) {
+      const cameraTrack = directMedia.stopScreenShare();
+      await peerEngineRef.current?.replaceTrack(
+        'video',
+        cameraTrack,
+        directMedia.localStream || undefined
+      );
+      return;
+    }
+    const display = await directMedia.startScreenShare();
+    const screenTrack = display?.getVideoTracks()[0];
+    if (screenTrack) {
+      await peerEngineRef.current?.replaceTrack('video', screenTrack, display);
+      screenTrack.onended = () => {
+        const cameraTrack = directMedia.stopScreenShare();
+        void peerEngineRef.current?.replaceTrack(
+          'video',
+          cameraTrack,
+          directMedia.localStream || undefined
+        );
+      };
+    }
+  }, [directMedia]);
+
+  return (
+    <NexoraContext.Provider
+      value={{
+        sessionToken,
+        userId,
+        preferences,
+        updatePreferences,
+        socket: socketInstance,
+        socketStatus,
+        iceConfig,
+        history,
+        recordHistory,
+        clearHistory: handleClearHistory,
+        toasts,
+        pushToast,
+        dismissToast,
+        directCallPhase,
+        activeDirectPeer,
+        incomingCall,
+        directRemoteStream,
+        directConnectionState,
+        directQuality,
+        directCallDurationSec,
+        directMedia,
+        initiateDirectCall,
+        acceptDirectCall,
+        rejectDirectCall,
+        cancelDirectCall,
+        endDirectCall,
+        toggleDirectScreenShare,
+      }}
+    >
+      {children}
+    </NexoraContext.Provider>
+  );
+};
+
+export function useNexora(): NexoraContextValue {
+  const ctx = useContext(NexoraContext);
+  if (!ctx) {
+    throw new Error('useNexora must be used inside NexoraProvider');
+  }
+  return ctx;
+}

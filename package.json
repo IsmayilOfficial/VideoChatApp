@@ -1,16 +1,25 @@
 {
-  "name": "video-chat-app",
-  "version": "1.0.0",
+  "name": "nexora",
+  "version": "2.0.0",
   "private": true,
   "workspaces": [
     "backend",
     "client"
   ],
   "scripts": {
-    "build:client": "DISABLE_ESLINT_PLUGIN=true NODE_OPTIONS=--openssl-legacy-provider npm --workspace=client run build",
-    "build": "npm run build:client",
-    "dev": "npm run build:client && node backend/index.js",
-    "start": "node backend/index.js",
-    "lint": "node --check backend/index.js"
+    "build:client": "npm --workspace=client run build",
+    "build:backend": "npm --workspace=backend run build",
+    "build": "npm run build:client && npm run build:backend",
+    "dev": "tsx backend/src/server.ts",
+    "start": "NODE_ENV=production node backend/dist/server.js",
+    "lint": "npm --workspace=backend run typecheck && npm --workspace=client run typecheck",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
   }
 }
+

@@ -1,0 +1,114 @@
+export type SocketConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'disconnected';
+
+export type DirectCallPhase =
+  | 'idle'
+  | 'outgoing_ringing'
+  | 'incoming_ringing'
+  | 'connecting'
+  | 'connected';
+
+export type ConnectionQualityTier = 'excellent' | 'good' | 'fair' | 'poor' | 'unknown';
+
+export interface ConnectionQualityMetrics {
+  tier: ConnectionQualityTier;
+  rttMs: number | null;
+  packetLossPct: number | null;
+  bitrateKbps: number | null;
+}
+
+export interface MediaState {
+  audioEnabled: boolean;
+  videoEnabled: boolean;
+  screenSharing: boolean;
+}
+
+export interface IceServerEntry {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
+export interface IceConfiguration {
+  iceServers: IceServerEntry[];
+  iceTransportPolicy: 'all' | 'relay';
+  turnConfigured: boolean;
+}
+
+export interface SessionInfo {
+  token: string;
+  userId: string;
+  displayName: string;
+  expiresAt: number;
+}
+
+export interface UserPreferences {
+  userId?: string;
+  displayName: string;
+  preferredAudioInput?: string;
+  preferredVideoInput?: string;
+  preferredAudioOutput?: string;
+  noiseSuppression: boolean;
+  echoCancellation: boolean;
+  onboardingDismissed: boolean;
+}
+
+export interface CallHistoryEntry {
+  id: string;
+  kind: 'direct' | 'room';
+  targetId: string;
+  title: string;
+  direction: 'outgoing' | 'incoming' | 'hosted' | 'joined';
+  status: 'completed' | 'missed' | 'rejected' | 'cancelled' | 'timeout';
+  startedAt: number;
+  durationSec: number;
+}
+
+export interface RoomSummary {
+  id: string;
+  title: string;
+  waitingRoomEnabled: boolean;
+  requiresPasscode: boolean;
+  locked: boolean;
+  participantCount: number;
+  active: boolean;
+  createdAt: number;
+}
+
+export interface RoomParticipant {
+  userId: string;
+  socketId: string;
+  displayName: string;
+  isHost: boolean;
+  joinedAt: number;
+  mediaState: MediaState;
+}
+
+export interface WaitingGuest {
+  userId: string;
+  socketId: string;
+  displayName: string;
+  requestedAt: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  roomId: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  timestamp: number;
+}
+
+export interface IncomingCallPayload {
+  callId: string;
+  fromUserId: string;
+  fromName: string;
+  createdAt: number;
+}
+
+export interface ToastItem {
+  id: string;
+  type: 'info' | 'success' | 'warning' | 'error';
+  title: string;
+  message?: string;
+}

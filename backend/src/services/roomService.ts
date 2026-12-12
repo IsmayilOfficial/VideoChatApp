@@ -1,0 +1,342 @@
+import crypto from 'crypto';
+import {
+  ChatMessage,
+  MediaState,
+  Room,
+  RoomParticipant,
+  RoomPublicSummary,
+  WaitingGuest,
+} from '../types/signaling';
+import { hashRoomPasscode, sanitizeDisplayName, verifyRoomPasscode } from './tokenService';
+
+const ROOM_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
+const MAX_ROOM_MESSAGES = 200;
+
+function generateRoomCode(): string {
+  const bytes = crypto.randomBytes(9);
+  let code = '';
+  for (let i = 0; i < 9; i++) {
+    if (i === 3 || i === 6) code += '-';
+    code += ROOM_ALPHABET[bytes[i] % ROOM_ALPHABET.length];
+  }
+  return code;
+}
+
+export class RoomService {
+  private rooms = new Map<string, Room>();
+
+  createRoom(options: {
+    hostId: string;
+    title?: string;
+    waitingRoomEnabled?: boolean;
+    passcode?: string;
+    customRoomId?: string;
+  }): Room {
+    let id = options.customRoomId?.toLowerCase().trim() || generateRoomCode();
+    while (this.rooms.has(id) && !options.customRoomId) {
+      id = generateRoomCode();
+    }
+
+    const existing = this.rooms.get(id);
+    if (existing) {
+      return existing;
+    }
+
+    const cleanTitle = options.title ? sanitizeDisplayName(options.title) : '';
+    const room: Room = {
+      id,
+      title: cleanTitle || `Nexora Room ${id.toUpperCase()}`,
+      hostId: options.hostId,
+      waitingRoomEnabled: Boolean(options.waitingRoomEnabled),
+      passcodeHash: options.passcode ? hashRoomPasscode(options.passcode) : null,
+      locked: false,
+      createdAt: Date.now(),
+      participants: new Map(),
+      waiting: new Map(),
+      messages: [],
+    };
+
+    this.rooms.set(id, room);
+    return room;
+  }
+
+  getRoom(roomId: string): Room | undefined {
+    return this.rooms.get(roomId.toLowerCase().trim());
+  }
+
+  getPublicSummary(roomId: string): RoomPublicSummary | null {
+    const room = this.getRoom(roomId);
+    if (!room) return null;
+    return {
+      id: room.id,
+      title: room.title,
+      waitingRoomEnabled: room.waitingRoomEnabled,
+      requiresPasscode: Boolean(room.passcodeHash),
+      locked: room.locked,
+      participantCount: room.participants.size,
+      active: true,
+      createdAt: room.createdAt,
+    };
+  }
+
+  verifyAccess(roomId: string, passcode?: string): { ok: boolean; reason?: string } {
+    const room = this.getRoom(roomId);
+    if (!room) {
+      return { ok: false, reason: 'Meeting room not found or has ended.' };
+    }
+    if (room.locked) {
+      return { ok: false, reason: 'This meeting room is currently locked by the host.' };
+    }
+    if (room.passcodeHash) {
+      if (!passcode || !verifyRoomPasscode(passcode, room.passcodeHash)) {
+        return { ok: false, reason: 'Invalid room passcode.' };
+      }
+    }
+    return { ok: true };
+  }
+
+  joinRoom(params: {
+    roomId: string;
+    userId: string;
+    socketId: string;
+    displayName: string;
+    passcode?: string;
+    mediaState?: MediaState;
+  }):
+    | { status: 'joined'; room: Room; participant: RoomParticipant }
+    | { status: 'waiting'; room: Room; guest: WaitingGuest }
+    | { status: 'error'; message: string } {
+    const room = this.getRoom(params.roomId);
+    if (!room) {
+      return { status: 'error', message: 'Meeting room not found or has ended.' };
+    }
+
+    const isHost = room.hostId === params.userId;
+
+    // Already in room (e.g., reconnect/refresh socket)
+    const existingParticipant = room.participants.get(params.userId);
+    if (existingParticipant) {
+      existingParticipant.socketId = params.socketId;
+      existingParticipant.displayName = sanitizeDisplayName(params.displayName) || existingParticipant.displayName;
+      if (params.mediaState) {
+        existingParticipant.mediaState = params.mediaState;
+      }
+      return { status: 'joined', room, participant: existingParticipant };
+    }
+
+    if (!isHost && room.locked) {
+      return { status: 'error', message: 'This meeting room is locked by the host.' };
+    }
+
+    if (!isHost && room.passcodeHash) {
+      if (!params.passcode || !verifyRoomPasscode(params.passcode, room.passcodeHash)) {
+        return { status: 'error', message: 'Incorrect room passcode.' };
+      }
+    }
+
+    const cleanName = sanitizeDisplayName(params.displayName) || 'Participant';
+
+    if (!isHost && room.waitingRoomEnabled && room.participants.size > 0) {
+      const guest: WaitingGuest = {
+        userId: params.userId,
+        socketId: params.socketId,
+        displayName: cleanName,
+        requestedAt: Date.now(),
+      };
+      room.waiting.set(params.userId, guest);
+      return { status: 'waiting', room, guest };
+    }
+
+    const participant: RoomParticipant = {
+      userId: params.userId,
+      socketId: params.socketId,
+      displayName: cleanName,
+      isHost,
+      joinedAt: Date.now(),
+      mediaState: params.mediaState ?? {
+        audioEnabled: true,
+        videoEnabled: true,
+        screenSharing: false,
+      },
+    };
+    room.participants.set(params.userId, participant);
+    return { status: 'joined', room, participant };
+  }
+
+  admitWaitingGuest(roomId: string, hostId: string, guestUserId: string): {
+    room: Room;
+    participant: RoomParticipant;
+  } | null {
+    const room = this.getRoom(roomId);
+    if (!room || room.hostId !== hostId) return null;
+    const guest = room.waiting.get(guestUserId);
+    if (!guest) return null;
+
+    room.waiting.delete(guestUserId);
+    const participant: RoomParticipant = {
+      userId: guest.userId,
+      socketId: guest.socketId,
+      displayName: guest.displayName,
+      isHost: false,
+      joinedAt: Date.now(),
+      mediaState: {
+        audioEnabled: true,
+        videoEnabled: true,
+        screenSharing: false,
+      },
+    };
+    room.participants.set(guest.userId, participant);
+    return { room, participant };
+  }
+
+  denyWaitingGuest(roomId: string, hostId: string, guestUserId: string): WaitingGuest | null {
+    const room = this.getRoom(roomId);
+    if (!room || room.hostId !== hostId) return null;
+    const guest = room.waiting.get(guestUserId);
+    if (!guest) return null;
+    room.waiting.delete(guestUserId);
+    return guest;
+  }
+
+  kickParticipant(roomId: string, hostId: string, targetUserId: string): RoomParticipant | null {
+    const room = this.getRoom(roomId);
+    if (!room || room.hostId !== hostId || targetUserId === hostId) return null;
+    const target = room.participants.get(targetUserId);
+    if (!target) return null;
+    room.participants.delete(targetUserId);
+    return target;
+  }
+
+  setRoomLock(roomId: string, hostId: string, locked: boolean): Room | null {
+    const room = this.getRoom(roomId);
+    if (!room || room.hostId !== hostId) return null;
+    room.locked = locked;
+    return room;
+  }
+
+  updateMediaState(roomId: string, userId: string, mediaState: MediaState): RoomParticipant | null {
+    const room = this.getRoom(roomId);
+    if (!room) return null;
+    const participant = room.participants.get(userId);
+    if (!participant) return null;
+    participant.mediaState = mediaState;
+    return participant;
+  }
+
+  addChatMessage(roomId: string, senderId: string, text: string): ChatMessage | null {
+    const room = this.getRoom(roomId);
+    if (!room) return null;
+    const participant = room.participants.get(senderId);
+    if (!participant) return null;
+
+    const cleanText = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, 1000);
+    if (!cleanText) return null;
+
+    const msg: ChatMessage = {
+      id: crypto.randomUUID(),
+      roomId: room.id,
+      senderId: participant.userId,
+      senderName: participant.displayName,
+      text: cleanText,
+      timestamp: Date.now(),
+    };
+    room.messages.push(msg);
+    if (room.messages.length > MAX_ROOM_MESSAGES) {
+      room.messages.shift();
+    }
+    return msg;
+  }
+
+  leaveRoom(roomId: string, userId: string): {
+    room: Room | null;
+    removedParticipant: RoomParticipant | null;
+    removedWaiting: WaitingGuest | null;
+    newHostId: string | null;
+    roomDeleted: boolean;
+  } {
+    const room = this.getRoom(roomId);
+    if (!room) {
+      return {
+        room: null,
+        removedParticipant: null,
+        removedWaiting: null,
+        newHostId: null,
+        roomDeleted: false,
+      };
+    }
+
+    const removedParticipant = room.participants.get(userId) || null;
+    const removedWaiting = room.waiting.get(userId) || null;
+
+    room.participants.delete(userId);
+    room.waiting.delete(userId);
+
+    let newHostId: string | null = null;
+    if (room.hostId === userId && room.participants.size > 0) {
+      const nextParticipant = room.participants.values().next().value as RoomParticipant;
+      nextParticipant.isHost = true;
+      room.hostId = nextParticipant.userId;
+      newHostId = nextParticipant.userId;
+    }
+
+    let roomDeleted = false;
+    if (room.participants.size === 0 && room.waiting.size === 0) {
+      this.rooms.delete(room.id);
+      roomDeleted = true;
+    }
+
+    return { room, removedParticipant, removedWaiting, newHostId, roomDeleted };
+  }
+
+  removeUserFromAllRooms(userId: string): Array<{
+    roomId: string;
+    room: Room | null;
+    removedParticipant: RoomParticipant | null;
+    removedWaiting: WaitingGuest | null;
+    newHostId: string | null;
+    roomDeleted: boolean;
+  }> {
+    const results: Array<{
+      roomId: string;
+      room: Room | null;
+      removedParticipant: RoomParticipant | null;
+      removedWaiting: WaitingGuest | null;
+      newHostId: string | null;
+      roomDeleted: boolean;
+    }> = [];
+
+    for (const roomId of Array.from(this.rooms.keys())) {
+      const room = this.rooms.get(roomId);
+      if (!room) continue;
+      if (room.participants.has(userId) || room.waiting.has(userId)) {
+        const res = this.leaveRoom(roomId, userId);
+        results.push({ roomId, ...res });
+      }
+    }
+
+    return results;
+  }
+
+  endMeetingForAll(roomId: string, hostId: string): Room | null {
+    const room = this.getRoom(roomId);
+    if (!room || room.hostId !== hostId) return null;
+    this.rooms.delete(room.id);
+    return room;
+  }
+
+  areUsersInSameRoom(roomId: string, userA: string, userB: string): boolean {
+    const room = this.getRoom(roomId);
+    if (!room) return false;
+    return room.participants.has(userA) && room.participants.has(userB);
+  }
+
+  serializeParticipants(room: Room): RoomParticipant[] {
+    return Array.from(room.participants.values());
+  }
+
+  serializeWaiting(room: Room): WaitingGuest[] {
+    return Array.from(room.waiting.values());
+  }
+}
+
+export const roomService = new RoomService();
