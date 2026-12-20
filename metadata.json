@@ -1,4 +1,8 @@
 {
   "name": "FM Live Video Chat",
-  "description": "Peer-to-peer WebRTC video chat application using Express, Socket.IO, and React."
+  "description": "Peer-to-peer WebRTC video chat application using Express, Socket.IO, and React.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

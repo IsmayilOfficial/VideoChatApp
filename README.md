@@ -1,5 +1,7 @@
 # NEXORA — Connect Beyond Distance
 
+**Live App:** [https://videochatapp.ai.studio/](https://videochatapp.ai.studio/)
+
 **NEXORA** is a real-time WebRTC video communication and meeting platform modernized from the legacy `VideoChatApp` repository into a modular TypeScript full-stack application.
 
 Built with **React 18**, **Vite**, **Tailwind CSS**, **Framer Motion**, **Node.js**, **Express**, **Socket.IO**, and **native `RTCPeerConnection`**, NEXORA supports structured meeting rooms (with optional passcodes, waiting rooms, host controls, screen sharing, and session chat) alongside one-to-one direct peer calling.
