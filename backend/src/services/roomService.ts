@@ -41,7 +41,13 @@ export class RoomService {
 
     const existing = this.rooms.get(id);
     if (existing) {
-      return existing;
+      if (existing.hostId === options.hostId) {
+        return existing;
+      }
+      id = generateRoomCode();
+      while (this.rooms.has(id)) {
+        id = generateRoomCode();
+      }
     }
 
     const cleanTitle = options.title ? sanitizeDisplayName(options.title) : '';
@@ -235,6 +241,43 @@ export class RoomService {
     if (!participant) return null;
     participant.handRaised = raised;
     return participant;
+  }
+
+  muteAllParticipants(roomId: string, hostId: string): string[] | null {
+    const room = this.getRoom(roomId);
+    if (!room || room.hostId !== hostId) return null;
+    const mutedIds: string[] = [];
+    for (const participant of room.participants.values()) {
+      if (participant.userId === hostId) continue;
+      participant.mediaState = {
+        ...participant.mediaState,
+        audioEnabled: false,
+      };
+      mutedIds.push(participant.userId);
+    }
+    return mutedIds;
+  }
+
+  lowerAllHands(roomId: string, hostId: string): string[] | null {
+    const room = this.getRoom(roomId);
+    if (!room || room.hostId !== hostId) return null;
+    const loweredIds: string[] = [];
+    for (const participant of room.participants.values()) {
+      if (participant.handRaised) {
+        participant.handRaised = false;
+        loweredIds.push(participant.userId);
+      }
+    }
+    return loweredIds;
+  }
+
+  isUserInAnyRoom(userId: string): boolean {
+    for (const room of this.rooms.values()) {
+      if (room.participants.has(userId)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   getParticipant(roomId: string, userId: string): RoomParticipant | null {

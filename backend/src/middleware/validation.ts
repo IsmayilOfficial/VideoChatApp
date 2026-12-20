@@ -8,21 +8,22 @@ export const createSessionSchema = z.object({
     .optional(),
 });
 
-export const createRoomSchema = z.object({
-  title: z.string().trim().max(80).optional(),
-  waitingRoomEnabled: z.boolean().optional().default(false),
-  passcode: z.string().trim().max(32).optional(),
-});
-
-export const verifyRoomSchema = z.object({
-  passcode: z.string().trim().max(32).optional(),
-});
-
 export const roomIdParamSchema = z
   .string()
   .trim()
   .toLowerCase()
   .regex(/^[a-z0-9-]{4,32}$/, 'Invalid room identifier format');
+
+export const createRoomSchema = z.object({
+  title: z.string().trim().max(80).optional(),
+  waitingRoomEnabled: z.boolean().optional().default(false),
+  passcode: z.string().trim().max(32).optional(),
+  customRoomId: roomIdParamSchema.optional(),
+});
+
+export const verifyRoomSchema = z.object({
+  passcode: z.string().trim().max(32).optional(),
+});
 
 export const callInitiateSchema = z.object({
   targetUserId: z.string().regex(/^NX-[A-Z0-9]{4}-[A-Z0-9]{4}$/, 'Invalid NEXORA ID format'),
@@ -69,6 +70,14 @@ export const ALLOWED_REACTION_EMOJIS = ['👍', '👏', '❤️', '😂', '🎉'
 export const roomHandSchema = z.object({
   roomId: roomIdParamSchema,
   raised: z.boolean(),
+});
+
+export const roomModerationSchema = z.object({
+  roomId: roomIdParamSchema,
+});
+
+export const presenceSubscribeSchema = z.object({
+  userIds: z.array(z.string().regex(/^NX-[A-Z0-9]{4}-[A-Z0-9]{4}$/)).max(100),
 });
 
 export const roomReactionSchema = z.object({

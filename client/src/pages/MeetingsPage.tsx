@@ -1,12 +1,28 @@
 import React, { useState } from 'react';
 import { ArrowRight, Lock, Phone, Plus, ShieldCheck, Video } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { ContactsCard } from '../components/ContactsCard';
+import { ScheduledMeetingsCard } from '../components/ScheduledMeetingsCard';
 import { useNexora } from '../context/NexoraContext';
 import { createMeetingRoom, getRoomSummary } from '../services/api';
 import { extractRoomCode } from '../utils/formatters';
 
 export const MeetingsPage: React.FC = () => {
-  const { sessionToken, initiateDirectCall, pushToast } = useNexora();
+  const {
+    sessionToken,
+    userId,
+    contacts,
+    presenceMap,
+    saveContact,
+    removeContact,
+    toggleFavoriteContact,
+    scheduledMeetings,
+    createScheduledMeeting,
+    removeScheduledMeeting,
+    launchScheduledMeeting,
+    initiateDirectCall,
+    pushToast,
+  } = useNexora();
   const navigate = useNavigate();
 
   const [title, setTitle] = useState('');
@@ -68,8 +84,9 @@ export const MeetingsPage: React.FC = () => {
   };
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-      {/* Create Room */}
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        {/* Create Room */}
       <section className="rounded-2xl border border-white/10 bg-[#0D1221] p-6">
         <div className="flex items-center gap-2.5">
           <Video className="h-5 w-5 text-indigo-400" />
@@ -205,6 +222,46 @@ export const MeetingsPage: React.FC = () => {
             </button>
           </form>
         </section>
+      </div>
+      </div>
+
+      {/* Dedicated Contacts & Scheduled Meetings */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2 items-start">
+        <ContactsCard
+          contacts={contacts}
+          presenceMap={presenceMap}
+          ownUserId={userId}
+          onCall={(targetId) => void initiateDirectCall(targetId)}
+          onSaveContact={(input) => {
+            saveContact(input);
+            pushToast({
+              type: 'success',
+              title: 'Contact Saved',
+              message: `${input.name} (${input.userId}) added to your contacts.`,
+            });
+          }}
+          onRemoveContact={removeContact}
+          onToggleFavorite={toggleFavoriteContact}
+        />
+
+        <ScheduledMeetingsCard
+          meetings={scheduledMeetings}
+          onCreate={(input) => {
+            const created = createScheduledMeeting(input);
+            pushToast({
+              type: 'success',
+              title: 'Meeting Scheduled',
+              message: `Room code ${created.roomCode} reserved.`,
+            });
+          }}
+          onLaunch={async (meeting) => {
+            const room = await launchScheduledMeeting(meeting);
+            if (room) {
+              navigate(`/room/${room.id}`);
+            }
+          }}
+          onDelete={removeScheduledMeeting}
+        />
       </div>
     </div>
   );

@@ -16,6 +16,7 @@ export interface MediaDevicesState {
   startMedia: (opts?: { audioDeviceId?: string; videoDeviceId?: string }) => Promise<MediaStream | null>;
   stopAllMedia: () => void;
   toggleAudio: () => boolean;
+  setAudioEnabled: (enabled: boolean) => boolean;
   toggleVideo: () => boolean;
   switchAudioInput: (deviceId: string) => Promise<MediaStreamTrack | null>;
   switchVideoInput: (deviceId: string) => Promise<MediaStreamTrack | null>;
@@ -202,18 +203,32 @@ export function useMediaDevices(initialPrefs?: {
     ]
   );
 
+  const setAudioEnabled = useCallback((enabled: boolean): boolean => {
+    const stream = localStreamRef.current;
+    if (!stream) {
+      setMediaState((prev) => ({ ...prev, audioEnabled: false }));
+      return false;
+    }
+    const tracks = stream.getAudioTracks();
+    if (tracks.length === 0) {
+      setMediaState((prev) => ({ ...prev, audioEnabled: false }));
+      return false;
+    }
+    for (const track of tracks) {
+      track.enabled = enabled;
+    }
+    setMediaState((prev) => ({ ...prev, audioEnabled: enabled }));
+    return enabled;
+  }, []);
+
   const toggleAudio = useCallback((): boolean => {
     const stream = localStreamRef.current;
     if (!stream) return false;
     const tracks = stream.getAudioTracks();
     if (tracks.length === 0) return false;
     const next = !tracks[0].enabled;
-    for (const track of tracks) {
-      track.enabled = next;
-    }
-    setMediaState((prev) => ({ ...prev, audioEnabled: next }));
-    return next;
-  }, []);
+    return setAudioEnabled(next);
+  }, [setAudioEnabled]);
 
   const toggleVideo = useCallback((): boolean => {
     const stream = localStreamRef.current;
@@ -341,6 +356,7 @@ export function useMediaDevices(initialPrefs?: {
     startMedia,
     stopAllMedia,
     toggleAudio,
+    setAudioEnabled,
     toggleVideo,
     switchAudioInput,
     switchVideoInput,

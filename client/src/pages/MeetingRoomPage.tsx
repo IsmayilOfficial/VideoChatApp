@@ -666,6 +666,63 @@ export const MeetingRoomPage: React.FC = () => {
       }
     };
 
+    const handleMutedAll = (payload: {
+      roomId: string;
+      byHostId: string;
+      mutedUserIds: string[];
+    }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      setParticipants((prev) =>
+        prev.map((p) =>
+          p.userId === payload.byHostId
+            ? p
+            : { ...p, mediaState: { ...p.mediaState, audioEnabled: false } }
+        )
+      );
+      if (userId !== payload.byHostId) {
+        media.setAudioEnabled(false);
+        pushToast({
+          type: 'info',
+          title: 'Microphone Muted',
+          message: 'The host muted all participants.',
+        });
+      } else {
+        pushToast({
+          type: 'success',
+          title: 'Muted All Participants',
+          message:
+            payload.mutedUserIds.length > 0
+              ? `Muted ${payload.mutedUserIds.length} participant(s).`
+              : 'All other participants are already muted.',
+        });
+      }
+    };
+
+    const handleAllHandsLowered = (payload: {
+      roomId: string;
+      byHostId: string;
+      loweredUserIds: string[];
+    }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      setParticipants((prev) => prev.map((p) => ({ ...p, handRaised: false })));
+      if (userId === payload.byHostId) {
+        pushToast({
+          type: 'success',
+          title: 'All Hands Lowered',
+          message:
+            payload.loweredUserIds.length > 0
+              ? `Lowered ${payload.loweredUserIds.length} raised hand(s).`
+              : 'No raised hands to lower.',
+        });
+      } else if (payload.loweredUserIds.includes(userId)) {
+        pushToast({
+          type: 'info',
+          title: 'Hand Lowered',
+          message: 'The host lowered all raised hands.',
+        });
+      }
+    };
+
     socket.on('room:admitted', handleAdmitted);
     socket.on('room:denied', handleDenied);
     socket.on('room:participant-joined', handleParticipantJoined);
@@ -673,6 +730,8 @@ export const MeetingRoomPage: React.FC = () => {
     socket.on('room:participant-media', handleParticipantMedia);
     socket.on('room:hand-updated', handleHandUpdated);
     socket.on('room:reaction', handleReaction);
+    socket.on('room:muted-all', handleMutedAll);
+    socket.on('room:all-hands-lowered', handleAllHandsLowered);
     socket.on('room:waiting-updated', handleWaitingUpdated);
     socket.on('room:host-changed', handleHostChanged);
     socket.on('room:lock-changed', handleLockChanged);
@@ -692,6 +751,8 @@ export const MeetingRoomPage: React.FC = () => {
       socket.off('room:participant-media', handleParticipantMedia);
       socket.off('room:hand-updated', handleHandUpdated);
       socket.off('room:reaction', handleReaction);
+      socket.off('room:muted-all', handleMutedAll);
+      socket.off('room:all-hands-lowered', handleAllHandsLowered);
       socket.off('room:waiting-updated', handleWaitingUpdated);
       socket.off('room:host-changed', handleHostChanged);
       socket.off('room:lock-changed', handleLockChanged);
@@ -1727,6 +1788,12 @@ export const MeetingRoomPage: React.FC = () => {
                       roomId: normalizedRoomId,
                       locked: !locked,
                     })
+                  }
+                  onMuteAll={() =>
+                    socket?.emit('room:mute-all', { roomId: normalizedRoomId })
+                  }
+                  onLowerAllHands={() =>
+                    socket?.emit('room:lower-all-hands', { roomId: normalizedRoomId })
                   }
                   onAdmitGuest={(targetUserId) =>
                     socket?.emit('room:admit', { roomId: normalizedRoomId, targetUserId })

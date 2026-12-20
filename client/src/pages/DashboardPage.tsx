@@ -9,11 +9,14 @@ import {
   PhoneIncoming,
   PhoneOutgoing,
   Shield,
+  UserPlus,
   Video,
   X,
 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
+import { ContactsCard } from '../components/ContactsCard';
 import { CreateRoomModal } from '../components/CreateRoomModal';
+import { ScheduledMeetingsCard } from '../components/ScheduledMeetingsCard';
 import { useNexora } from '../context/NexoraContext';
 import { createMeetingRoom } from '../services/api';
 import {
@@ -31,6 +34,15 @@ export const DashboardPage: React.FC = () => {
     sessionToken,
     iceConfig,
     history,
+    contacts,
+    presenceMap,
+    saveContact,
+    removeContact,
+    toggleFavoriteContact,
+    scheduledMeetings,
+    createScheduledMeeting,
+    removeScheduledMeeting,
+    launchScheduledMeeting,
     initiateDirectCall,
     pushToast,
   } = useNexora();
@@ -254,6 +266,47 @@ export const DashboardPage: React.FC = () => {
         </div>
       </section>
 
+      {/* Dedicated Contacts & Scheduled Meetings */}
+      <section className="grid grid-cols-1 gap-6 lg:grid-cols-2 items-start">
+        <ContactsCard
+          contacts={contacts}
+          presenceMap={presenceMap}
+          ownUserId={userId}
+          compact
+          onCall={(targetId) => void initiateDirectCall(targetId)}
+          onSaveContact={(input) => {
+            saveContact(input);
+            pushToast({
+              type: 'success',
+              title: 'Contact Saved',
+              message: `${input.name} (${input.userId}) added to your contacts.`,
+            });
+          }}
+          onRemoveContact={removeContact}
+          onToggleFavorite={toggleFavoriteContact}
+        />
+
+        <ScheduledMeetingsCard
+          meetings={scheduledMeetings}
+          compact
+          onCreate={(input) => {
+            const created = createScheduledMeeting(input);
+            pushToast({
+              type: 'success',
+              title: 'Meeting Scheduled',
+              message: `Room code ${created.roomCode} reserved.`,
+            });
+          }}
+          onLaunch={async (meeting) => {
+            const room = await launchScheduledMeeting(meeting);
+            if (room) {
+              navigate(`/room/${room.id}`);
+            }
+          }}
+          onDelete={removeScheduledMeeting}
+        />
+      </section>
+
       {/* Recent Activity Table / List */}
       <section className="rounded-2xl border border-white/10 bg-[#0D1221] p-6">
         <div className="flex items-center justify-between gap-4 border-b border-white/10 pb-4">
@@ -322,19 +375,43 @@ export const DashboardPage: React.FC = () => {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (item.kind === 'room') {
-                      navigate(`/room/${item.targetId}`);
-                    } else {
-                      void initiateDirectCall(item.targetId);
-                    }
-                  }}
-                  className="inline-flex min-h-[36px] items-center justify-center gap-1.5 self-start rounded-xl border border-white/10 bg-[#12182B] px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#19213A] sm:self-center transition-colors whitespace-nowrap"
-                >
-                  <span>{item.kind === 'room' ? 'Rejoin' : 'Call Again'}</span>
-                </button>
+                <div className="flex items-center gap-2 self-start sm:self-center shrink-0">
+                  {item.kind === 'direct' &&
+                    !contacts.some((c) => c.userId === item.targetId.toUpperCase()) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          saveContact({
+                            userId: item.targetId,
+                            name: item.title || item.targetId,
+                          });
+                          pushToast({
+                            type: 'success',
+                            title: 'Contact Saved',
+                            message: `${item.title || item.targetId} added to contacts.`,
+                          });
+                        }}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#12182B] px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-[#19213A] transition-colors whitespace-nowrap"
+                      >
+                        <UserPlus className="h-3.5 w-3.5 text-cyan-400" />
+                        <span>Save</span>
+                      </button>
+                    )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (item.kind === 'room') {
+                        navigate(`/room/${item.targetId}`);
+                      } else {
+                        void initiateDirectCall(item.targetId);
+                      }
+                    }}
+                    className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-[#12182B] px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#19213A] transition-colors whitespace-nowrap"
+                  >
+                    <span>{item.kind === 'room' ? 'Rejoin' : 'Call Again'}</span>
+                  </button>
+                </div>
               </div>
             ))}
           </div>

@@ -1,23 +1,35 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
-import { createSession, fetchIceConfig } from '../services/api';
+import { createMeetingRoom, createSession, fetchIceConfig } from '../services/api';
 import {
   appendCallHistory,
   clearCallHistory,
+  deleteContact,
+  deleteScheduledMeeting,
   loadCallHistory,
+  loadContacts,
   loadPreferences,
   loadSavedMeetingRecords,
+  loadScheduledMeetings,
+  saveContact as persistContact,
   saveMeetingRecord,
   savePreferences,
+  saveScheduledMeeting,
   toggleActionItemInRecord,
+  toggleContactFavorite,
 } from '../services/storage';
 import {
   CallHistoryEntry,
   ConnectionQualityMetrics,
+  ContactEntry,
   DirectCallPhase,
   IceConfiguration,
   IncomingCallPayload,
+  PresenceInfo,
+  PresenceStatus,
+  RoomSummary,
   SavedMeetingRecord,
+  ScheduledMeeting,
   SocketConnectionStatus,
   ToastItem,
   UserPreferences,
@@ -49,6 +61,20 @@ interface NexoraContextValue {
   savedRecords: Record<string, SavedMeetingRecord>;
   saveRecord: (record: SavedMeetingRecord) => void;
   toggleSavedActionItem: (historyId: string, actionId: string) => void;
+  contacts: ContactEntry[];
+  presenceMap: Record<string, PresenceInfo>;
+  saveContact: (input: { userId: string; name: string; note?: string; favorite?: boolean }) => void;
+  removeContact: (userId: string) => void;
+  toggleFavoriteContact: (userId: string) => void;
+  scheduledMeetings: ScheduledMeeting[];
+  createScheduledMeeting: (input: {
+    title: string;
+    scheduledFor: number;
+    waitingRoomEnabled?: boolean;
+    passcode?: string;
+  }) => ScheduledMeeting;
+  removeScheduledMeeting: (id: string) => void;
+  launchScheduledMeeting: (meeting: ScheduledMeeting) => Promise<RoomSummary | null>;
   toasts: ToastItem[];
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
@@ -89,6 +115,11 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [history, setHistory] = useState<CallHistoryEntry[]>(() => loadCallHistory());
   const [savedRecords, setSavedRecords] = useState<Record<string, SavedMeetingRecord>>(() =>
     loadSavedMeetingRecords()
+  );
+  const [contacts, setContacts] = useState<ContactEntry[]>(() => loadContacts());
+  const [presenceMap, setPresenceMap] = useState<Record<string, PresenceInfo>>({});
+  const [scheduledMeetings, setScheduledMeetings] = useState<ScheduledMeeting[]>(() =>
+    loadScheduledMeetings()
   );
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -226,6 +257,72 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const toggleSavedActionItem = useCallback((historyId: string, actionId: string) => {
     setSavedRecords(toggleActionItemInRecord(historyId, actionId));
   }, []);
+
+  const handleSaveContact = useCallback(
+    (input: { userId: string; name: string; note?: string; favorite?: boolean }) => {
+      const updated = persistContact(input);
+      setContacts(updated);
+    },
+    []
+  );
+
+  const handleRemoveContact = useCallback((targetUserId: string) => {
+    const updated = deleteContact(targetUserId);
+    setContacts(updated);
+  }, []);
+
+  const handleToggleFavoriteContact = useCallback((targetUserId: string) => {
+    const updated = toggleContactFavorite(targetUserId);
+    setContacts(updated);
+  }, []);
+
+  const handleCreateScheduledMeeting = useCallback(
+    (input: {
+      title: string;
+      scheduledFor: number;
+      waitingRoomEnabled?: boolean;
+      passcode?: string;
+    }): ScheduledMeeting => {
+      const beforeIds = new Set(scheduledMeetings.map((m) => m.id));
+      const updated = saveScheduledMeeting(input);
+      setScheduledMeetings(updated);
+      return updated.find((m) => !beforeIds.has(m.id)) || updated[0];
+    },
+    [scheduledMeetings]
+  );
+
+  const handleRemoveScheduledMeeting = useCallback((id: string) => {
+    setScheduledMeetings(deleteScheduledMeeting(id));
+  }, []);
+
+  const launchScheduledMeeting = useCallback(
+    async (meeting: ScheduledMeeting): Promise<RoomSummary | null> => {
+      if (!sessionToken) {
+        pushToast({
+          type: 'warning',
+          title: 'Connecting',
+          message: 'Please wait for your NEXORA session to initialize.',
+        });
+        return null;
+      }
+      try {
+        return await createMeetingRoom(sessionToken, {
+          title: meeting.title,
+          waitingRoomEnabled: meeting.waitingRoomEnabled,
+          passcode: meeting.passcode,
+          customRoomId: meeting.roomCode,
+        });
+      } catch (err) {
+        pushToast({
+          type: 'error',
+          title: 'Unable to Launch Meeting',
+          message: err instanceof Error ? err.message : 'Please try again.',
+        });
+        return null;
+      }
+    },
+    [pushToast, sessionToken]
+  );
 
   const cleanupDirectCall = useCallback(
     (finalStatus?: CallHistoryEntry['status']) => {
@@ -629,6 +726,47 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Subscribe to real-time presence updates for saved contacts
+  useEffect(() => {
+    if (!socketInstance || socketStatus !== 'connected') {
+      if (socketStatus === 'disconnected') {
+        setPresenceMap({});
+      }
+      return;
+    }
+
+    const handlePresenceUpdate = (payload: {
+      userId: string;
+      status: PresenceStatus;
+      displayName?: string;
+    }) => {
+      setPresenceMap((prev) => ({
+        ...prev,
+        [payload.userId]: {
+          status: payload.status,
+          displayName: payload.displayName,
+        },
+      }));
+    };
+
+    socketInstance.on('presence:update', handlePresenceUpdate);
+
+    const watchedIds = contacts.map((c) => c.userId);
+    socketInstance.emit(
+      'presence:subscribe',
+      { userIds: watchedIds },
+      (res?: { ok?: boolean; statuses?: Record<string, PresenceInfo> }) => {
+        if (res?.ok && res.statuses) {
+          setPresenceMap(res.statuses);
+        }
+      }
+    );
+
+    return () => {
+      socketInstance.off('presence:update', handlePresenceUpdate);
+    };
+  }, [contacts, socketInstance, socketStatus]);
+
   const updatePreferences = useCallback(
     async (patch: Partial<UserPreferences>) => {
       const next = { ...preferences, ...patch };
@@ -676,10 +814,11 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             });
             return;
           }
+          const matchedContact = contacts.find((c) => c.userId === normalized);
           setActiveDirectPeer({
             callId: res.callId,
             peerUserId: normalized,
-            peerName: normalized,
+            peerName: matchedContact?.name || normalized,
             direction: 'outgoing',
             startedAt: Date.now(),
           });
@@ -687,7 +826,7 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       );
     },
-    [directMedia, pushToast, socketStatus]
+    [contacts, directMedia, pushToast, socketStatus]
   );
 
   const acceptDirectCall = useCallback(async () => {
@@ -814,6 +953,15 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         savedRecords,
         saveRecord,
         toggleSavedActionItem,
+        contacts,
+        presenceMap,
+        saveContact: handleSaveContact,
+        removeContact: handleRemoveContact,
+        toggleFavoriteContact: handleToggleFavoriteContact,
+        scheduledMeetings,
+        createScheduledMeeting: handleCreateScheduledMeeting,
+        removeScheduledMeeting: handleRemoveScheduledMeeting,
+        launchScheduledMeeting,
         toasts,
         pushToast,
         dismissToast,

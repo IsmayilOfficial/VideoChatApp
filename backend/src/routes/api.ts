@@ -50,6 +50,7 @@ export function createApiRouter(): Router {
       title: parsed.data.title,
       waitingRoomEnabled: parsed.data.waitingRoomEnabled,
       passcode: parsed.data.passcode || undefined,
+      customRoomId: parsed.data.customRoomId,
     });
 
     res.status(201).json(roomService.getPublicSummary(room.id));

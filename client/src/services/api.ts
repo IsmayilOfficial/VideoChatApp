@@ -36,7 +36,12 @@ export async function fetchIceConfig(token: string): Promise<IceConfiguration> {
 
 export async function createMeetingRoom(
   token: string,
-  options: { title?: string; waitingRoomEnabled?: boolean; passcode?: string }
+  options: {
+    title?: string;
+    waitingRoomEnabled?: boolean;
+    passcode?: string;
+    customRoomId?: string;
+  }
 ): Promise<RoomSummary> {
   const res = await fetch('/api/rooms', {
     method: 'POST',

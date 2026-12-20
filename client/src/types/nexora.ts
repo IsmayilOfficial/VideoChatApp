@@ -200,3 +200,28 @@ export interface SavedMeetingRecord {
   notes: GeneratedMeetingNotes | null;
 }
 
+export type PresenceStatus = 'online' | 'in_call' | 'offline';
+
+export interface PresenceInfo {
+  status: PresenceStatus;
+  displayName?: string;
+}
+
+export interface ContactEntry {
+  userId: string;
+  name: string;
+  note?: string;
+  favorite?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ScheduledMeeting {
+  id: string;
+  roomCode: string;
+  title: string;
+  scheduledFor: number;
+  waitingRoomEnabled: boolean;
+  passcode?: string;
+  createdAt: number;
+}

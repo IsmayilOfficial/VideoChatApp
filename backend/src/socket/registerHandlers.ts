@@ -5,12 +5,14 @@ import {
   callInitiateSchema,
   callTranscriptSchema,
   chatSendSchema,
+  presenceSubscribeSchema,
   roomHandSchema,
   roomHostActionSchema,
   roomIdParamSchema,
   roomJoinSchema,
   roomLockSchema,
   roomMediaUpdateSchema,
+  roomModerationSchema,
   roomReactionSchema,
   roomTranscriptSchema,
   webrtcIceSchema,
@@ -25,6 +27,7 @@ interface AuthenticatedSocket extends Socket {
     userId: string;
     displayName: string;
     rateEvents: number[];
+    watchedUserIds: Set<string>;
   };
 }
 
@@ -33,14 +36,17 @@ const SOCKET_RATE_MAX_EVENTS = 120;
 
 export function registerSocketHandlers(io: Server): void {
   const userSockets = new Map<string, Set<string>>();
+  const userDisplayNames = new Map<string, string>();
+  const watchersByTarget = new Map<string, Set<string>>();
 
-  const addSocketForUser = (userId: string, socketId: string) => {
+  const addSocketForUser = (userId: string, socketId: string, displayName: string) => {
     let set = userSockets.get(userId);
     if (!set) {
       set = new Set();
       userSockets.set(userId, set);
     }
     set.add(socketId);
+    userDisplayNames.set(userId, displayName);
   };
 
   const removeSocketForUser = (userId: string, socketId: string): boolean => {
@@ -52,6 +58,48 @@ export function registerSocketHandlers(io: Server): void {
       return true;
     }
     return false;
+  };
+
+  const clearSocketWatchers = (socket: AuthenticatedSocket) => {
+    if (!socket.data.watchedUserIds) return;
+    for (const targetId of socket.data.watchedUserIds) {
+      const set = watchersByTarget.get(targetId);
+      if (set) {
+        set.delete(socket.id);
+        if (set.size === 0) {
+          watchersByTarget.delete(targetId);
+        }
+      }
+    }
+    socket.data.watchedUserIds.clear();
+  };
+
+  const computePresence = (
+    targetUserId: string
+  ): { status: 'online' | 'in_call' | 'offline'; displayName?: string } => {
+    const online = userSockets.has(targetUserId);
+    if (!online) {
+      return { status: 'offline' };
+    }
+    const busy =
+      callService.isUserBusy(targetUserId) || roomService.isUserInAnyRoom(targetUserId);
+    return {
+      status: busy ? 'in_call' : 'online',
+      displayName: userDisplayNames.get(targetUserId),
+    };
+  };
+
+  const notifyPresenceWatchers = (targetUserId: string) => {
+    const watchers = watchersByTarget.get(targetUserId);
+    if (!watchers || watchers.size === 0) return;
+    const state = computePresence(targetUserId);
+    for (const sid of watchers) {
+      io.to(sid).emit('presence:update', {
+        userId: targetUserId,
+        status: state.status,
+        displayName: state.displayName,
+      });
+    }
   };
 
   const emitToUser = (userId: string, event: string, payload: unknown) => {
@@ -85,6 +133,7 @@ export function registerSocketHandlers(io: Server): void {
     socket.data.userId = session.userId;
     socket.data.displayName = session.displayName;
     socket.data.rateEvents = [];
+    socket.data.watchedUserIds = new Set();
     next();
   });
 
@@ -92,11 +141,44 @@ export function registerSocketHandlers(io: Server): void {
     const socket = rawSocket as AuthenticatedSocket;
     const { userId, displayName } = socket.data;
 
-    addSocketForUser(userId, socket.id);
+    addSocketForUser(userId, socket.id, displayName);
+    notifyPresenceWatchers(userId);
 
     socket.emit('session:ready', {
       userId,
       displayName,
+    });
+
+    // Live Contact Presence Subscription
+    socket.on('presence:subscribe', (payload, ack?: (res: unknown) => void) => {
+      if (!checkRateLimit(socket)) {
+        ack?.({ ok: false, error: 'Rate limit exceeded.' });
+        return;
+      }
+      const parsed = presenceSubscribeSchema.safeParse(payload);
+      if (!parsed.success) {
+        ack?.({ ok: false, error: 'Invalid presence subscription list.' });
+        return;
+      }
+
+      clearSocketWatchers(socket);
+      const statuses: Record<
+        string,
+        { status: 'online' | 'in_call' | 'offline'; displayName?: string }
+      > = {};
+
+      for (const targetId of parsed.data.userIds) {
+        socket.data.watchedUserIds.add(targetId);
+        let set = watchersByTarget.get(targetId);
+        if (!set) {
+          set = new Set();
+          watchersByTarget.set(targetId, set);
+        }
+        set.add(socket.id);
+        statuses[targetId] = computePresence(targetId);
+      }
+
+      ack?.({ ok: true, statuses });
     });
 
     // Direct 1:1 Call Signaling
@@ -126,6 +208,8 @@ export function registerSocketHandlers(io: Server): void {
         onTimeout: (record) => {
           emitToUser(record.callerId, 'call:timeout', { callId: record.callId });
           emitToUser(record.calleeId, 'call:timeout', { callId: record.callId });
+          notifyPresenceWatchers(record.callerId);
+          notifyPresenceWatchers(record.calleeId);
         },
       });
 
@@ -147,6 +231,8 @@ export function registerSocketHandlers(io: Server): void {
         fromName: displayName,
         createdAt: result.record.createdAt,
       });
+      notifyPresenceWatchers(userId);
+      notifyPresenceWatchers(targetUserId);
 
       ack?.({
         ok: true,
@@ -174,6 +260,8 @@ export function registerSocketHandlers(io: Server): void {
         byUserId: userId,
         byName: displayName,
       });
+      notifyPresenceWatchers(result.record.callerId);
+      notifyPresenceWatchers(result.record.calleeId);
 
       ack?.({ ok: true, callId: result.record.callId });
     });
@@ -190,6 +278,8 @@ export function registerSocketHandlers(io: Server): void {
         callId: record.callId,
         byUserId: userId,
       });
+      notifyPresenceWatchers(record.callerId);
+      notifyPresenceWatchers(record.calleeId);
     });
 
     socket.on('call:cancel', (payload) => {
@@ -204,6 +294,8 @@ export function registerSocketHandlers(io: Server): void {
         callId: record.callId,
         byUserId: userId,
       });
+      notifyPresenceWatchers(record.callerId);
+      notifyPresenceWatchers(record.calleeId);
     });
 
     socket.on('call:end', (payload) => {
@@ -219,6 +311,8 @@ export function registerSocketHandlers(io: Server): void {
         callId: record.callId,
         byUserId: userId,
       });
+      notifyPresenceWatchers(record.callerId);
+      notifyPresenceWatchers(record.calleeId);
     });
 
     // Authorized WebRTC Offer / Answer / ICE Relay
@@ -327,6 +421,7 @@ export function registerSocketHandlers(io: Server): void {
       const { room, participant } = result;
       socket.leave(`waiting:${room.id}`);
       socket.join(`room:${room.id}`);
+      notifyPresenceWatchers(userId);
 
       socket.to(`room:${room.id}`).emit('room:participant-joined', {
         roomId: room.id,
@@ -382,6 +477,7 @@ export function registerSocketHandlers(io: Server): void {
         roomId: room.id,
         waiting: roomService.serializeWaiting(room),
       });
+      notifyPresenceWatchers(participant.userId);
     });
 
     socket.on('room:deny-waiting', (payload) => {
@@ -434,6 +530,7 @@ export function registerSocketHandlers(io: Server): void {
         roomId: parsed.data.roomId,
         userId: kicked.userId,
       });
+      notifyPresenceWatchers(kicked.userId);
     });
 
     socket.on('room:lock', (payload) => {
@@ -506,6 +603,36 @@ export function registerSocketHandlers(io: Server): void {
       });
     });
 
+    socket.on('room:mute-all', (payload) => {
+      if (!checkRateLimit(socket)) return;
+      const parsed = roomModerationSchema.safeParse(payload);
+      if (!parsed.success) return;
+
+      const mutedIds = roomService.muteAllParticipants(parsed.data.roomId, userId);
+      if (!mutedIds) return;
+
+      io.to(`room:${parsed.data.roomId}`).emit('room:muted-all', {
+        roomId: parsed.data.roomId,
+        byHostId: userId,
+        mutedUserIds: mutedIds,
+      });
+    });
+
+    socket.on('room:lower-all-hands', (payload) => {
+      if (!checkRateLimit(socket)) return;
+      const parsed = roomModerationSchema.safeParse(payload);
+      if (!parsed.success) return;
+
+      const loweredIds = roomService.lowerAllHands(parsed.data.roomId, userId);
+      if (!loweredIds) return;
+
+      io.to(`room:${parsed.data.roomId}`).emit('room:all-hands-lowered', {
+        roomId: parsed.data.roomId,
+        byHostId: userId,
+        loweredUserIds: loweredIds,
+      });
+    });
+
     socket.on('room:leave', (payload) => {
       const parsedId = roomIdParamSchema.safeParse(payload?.roomId);
       if (!parsedId.success) return;
@@ -519,6 +646,7 @@ export function registerSocketHandlers(io: Server): void {
           roomId: parsedId.data,
           userId,
         });
+        notifyPresenceWatchers(userId);
       }
 
       if (res.removedWaiting && res.room) {
@@ -540,6 +668,9 @@ export function registerSocketHandlers(io: Server): void {
       const parsedId = roomIdParamSchema.safeParse(payload?.roomId);
       if (!parsedId.success) return;
 
+      const existing = roomService.getRoom(parsedId.data);
+      const participantIds = existing ? Array.from(existing.participants.keys()) : [];
+
       const endedRoom = roomService.endMeetingForAll(parsedId.data, userId);
       if (!endedRoom) return;
 
@@ -553,6 +684,10 @@ export function registerSocketHandlers(io: Server): void {
       });
       io.in(`room:${endedRoom.id}`).socketsLeave(`room:${endedRoom.id}`);
       io.in(`waiting:${endedRoom.id}`).socketsLeave(`waiting:${endedRoom.id}`);
+
+      for (const pid of participantIds) {
+        notifyPresenceWatchers(pid);
+      }
     });
 
     // Live Room Chat
@@ -638,6 +773,7 @@ export function registerSocketHandlers(io: Server): void {
 
     // Clean Scoped Disconnect Handling
     socket.on('disconnect', () => {
+      clearSocketWatchers(socket);
       const noRemainingSockets = removeSocketForUser(userId, socket.id);
       if (!noRemainingSockets) return;
 
@@ -651,6 +787,7 @@ export function registerSocketHandlers(io: Server): void {
             byUserId: userId,
             reason: 'peer_disconnected',
           });
+          notifyPresenceWatchers(peerId);
         }
       }
 
@@ -675,6 +812,8 @@ export function registerSocketHandlers(io: Server): void {
           });
         }
       }
+
+      notifyPresenceWatchers(userId);
     });
   });
 }

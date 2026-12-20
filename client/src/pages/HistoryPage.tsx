@@ -7,6 +7,7 @@ import {
   PhoneOutgoing,
   Search,
   Trash2,
+  UserPlus,
   Video,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
@@ -17,7 +18,15 @@ import { formatDuration, formatRelativeDate } from '../utils/formatters';
 type HistoryFilter = 'all' | 'completed' | 'missed';
 
 export const HistoryPage: React.FC = () => {
-  const { history, savedRecords, clearHistory, initiateDirectCall } = useNexora();
+  const {
+    history,
+    savedRecords,
+    contacts,
+    saveContact,
+    clearHistory,
+    initiateDirectCall,
+    pushToast,
+  } = useNexora();
   const navigate = useNavigate();
 
   const [filter, setFilter] = useState<HistoryFilter>('all');
@@ -192,6 +201,28 @@ export const HistoryPage: React.FC = () => {
                         <span>{hasNotes ? 'View Notes' : 'Transcript & Notes'}</span>
                       </button>
                     )}
+
+                    {item.kind === 'direct' &&
+                      !contacts.some((c) => c.userId === item.targetId.toUpperCase()) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            saveContact({
+                              userId: item.targetId,
+                              name: item.title || item.targetId,
+                            });
+                            pushToast({
+                              type: 'success',
+                              title: 'Contact Saved',
+                              message: `${item.title || item.targetId} added to contacts.`,
+                            });
+                          }}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#12182B] px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-[#19213A] transition-colors whitespace-nowrap"
+                        >
+                          <UserPlus className="h-3.5 w-3.5 text-cyan-400" />
+                          <span>Save Contact</span>
+                        </button>
+                      )}
 
                     <button
                       type="button"

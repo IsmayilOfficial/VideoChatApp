@@ -22,6 +22,8 @@ interface RoomParticipantsPanelProps {
   isHost: boolean;
   locked: boolean;
   onToggleLock: () => void;
+  onMuteAll?: () => void;
+  onLowerAllHands?: () => void;
   onAdmitGuest: (userId: string) => void;
   onDenyGuest: (userId: string) => void;
   onKickParticipant: (userId: string) => void;
@@ -35,12 +37,17 @@ export const RoomParticipantsPanel: React.FC<RoomParticipantsPanelProps> = ({
   isHost,
   locked,
   onToggleLock,
+  onMuteAll,
+  onLowerAllHands,
   onAdmitGuest,
   onDenyGuest,
   onKickParticipant,
   onEndMeetingForAll,
 }) => {
   const raisedCount = participants.filter((p) => p.handRaised).length;
+  const unmutedGuestCount = participants.filter(
+    (p) => p.userId !== currentUserId && p.mediaState.audioEnabled
+  ).length;
 
   return (
     <div className="flex h-full flex-col">
@@ -181,6 +188,44 @@ export const RoomParticipantsPanel: React.FC<RoomParticipantsPanelProps> = ({
 
       {isHost && (
         <div className="space-y-2 border-t border-white/10 p-3">
+          {(onMuteAll || onLowerAllHands) && (
+            <div className="grid grid-cols-2 gap-2">
+              {onMuteAll && (
+                <button
+                  type="button"
+                  onClick={onMuteAll}
+                  disabled={unmutedGuestCount === 0}
+                  title={
+                    unmutedGuestCount > 0
+                      ? 'Mute all other participants'
+                      : 'All other participants are already muted'
+                  }
+                  className="flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-[#12182B] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#19213A] disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+                >
+                  <MicOff className="h-3.5 w-3.5 text-rose-300" />
+                  <span>Mute All</span>
+                </button>
+              )}
+
+              {onLowerAllHands && (
+                <button
+                  type="button"
+                  onClick={onLowerAllHands}
+                  disabled={raisedCount === 0}
+                  title={
+                    raisedCount > 0
+                      ? 'Lower all raised hands'
+                      : 'No raised hands right now'
+                  }
+                  className="flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-white/10 bg-[#12182B] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#19213A] disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+                >
+                  <Hand className="h-3.5 w-3.5 text-amber-300" />
+                  <span>Lower Hands</span>
+                </button>
+              )}
+            </div>
+          )}
+
           <button
             type="button"
             onClick={onToggleLock}
