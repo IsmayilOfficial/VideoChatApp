@@ -1,4 +1,11 @@
 import {
+  DEFAULT_PARTICIPANT_STATUS,
+  DEFAULT_USER_AVATAR,
+  MAX_AVATAR_DATA_URL_LENGTH,
+  normalizeParticipantStatus,
+  normalizeUserAvatarConfig,
+} from '../constants/avatars';
+import {
   DEFAULT_ROOM_THEME,
   MAX_PERSISTED_DATA_URL_LENGTH,
   normalizeRoomThemeConfig,
@@ -32,6 +39,8 @@ const defaultPreferences: UserPreferences = {
   echoCancellation: true,
   soundCuesEnabled: true,
   roomTheme: DEFAULT_ROOM_THEME,
+  avatar: DEFAULT_USER_AVATAR,
+  statusBadge: DEFAULT_PARTICIPANT_STATUS,
   onboardingDismissed: false,
 };
 
@@ -45,6 +54,8 @@ export function loadPreferences(): UserPreferences {
       ...parsed,
       displayName: parsed.displayName?.trim() || defaultPreferences.displayName,
       roomTheme: normalizeRoomThemeConfig(parsed.roomTheme),
+      avatar: normalizeUserAvatarConfig(parsed.avatar),
+      statusBadge: normalizeParticipantStatus(parsed.statusBadge),
     };
   } catch {
     return { ...defaultPreferences };
@@ -66,11 +77,25 @@ export function savePreferences(prefs: UserPreferences): void {
             customWallpaperName: null,
           }
         : normalizedTheme;
+
+    const normalizedAvatar = normalizeUserAvatarConfig(prefs.avatar);
+    const persistableAvatar =
+      normalizedAvatar.customImageUrl &&
+      normalizedAvatar.customImageUrl.length > MAX_AVATAR_DATA_URL_LENGTH
+        ? {
+            ...normalizedAvatar,
+            style: normalizedAvatar.style === 'custom' ? 'initials' : normalizedAvatar.style,
+            customImageUrl: null,
+          }
+        : normalizedAvatar;
+
     localStorage.setItem(
       PREFS_KEY,
       JSON.stringify({
         ...prefs,
         roomTheme: persistableTheme,
+        avatar: persistableAvatar,
+        statusBadge: normalizeParticipantStatus(prefs.statusBadge),
       })
     );
   } catch {
@@ -449,6 +474,12 @@ export function importWorkspaceBackup(raw: unknown): BackupImportResult {
       roomTheme: incomingPrefs.roomTheme
         ? normalizeRoomThemeConfig(incomingPrefs.roomTheme)
         : current.roomTheme,
+      avatar: incomingPrefs.avatar
+        ? normalizeUserAvatarConfig(incomingPrefs.avatar)
+        : current.avatar,
+      statusBadge: incomingPrefs.statusBadge
+        ? normalizeParticipantStatus(incomingPrefs.statusBadge)
+        : current.statusBadge,
       onboardingDismissed:
         typeof incomingPrefs.onboardingDismissed === 'boolean'
           ? incomingPrefs.onboardingDismissed

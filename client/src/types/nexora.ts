@@ -73,6 +73,44 @@ export interface RoomThemeConfig {
   backdropBlurPx: number;
 }
 
+export type AvatarStyle = 'initials' | 'badge-icon' | 'custom';
+
+export type AvatarGradientId =
+  | 'indigo-violet'
+  | 'cyan-ocean'
+  | 'emerald-mint'
+  | 'amber-solar'
+  | 'rose-crimson'
+  | 'slate-obsidian'
+  | 'aurora-prism';
+
+export type AvatarIconId =
+  | 'sparkles'
+  | 'headphones'
+  | 'code'
+  | 'compass'
+  | 'palette'
+  | 'shield'
+  | 'zap'
+  | 'flame';
+
+export type AvatarFrameRing = 'none' | 'aurora' | 'pulse' | 'prism';
+
+export type ParticipantStatusBadge =
+  | 'active'
+  | 'focus'
+  | 'listening'
+  | 'brb'
+  | 'presenting';
+
+export interface UserAvatarConfig {
+  style: AvatarStyle;
+  gradientId: AvatarGradientId;
+  iconId: AvatarIconId;
+  frameRing: AvatarFrameRing;
+  customImageUrl?: string | null;
+}
+
 export interface UserPreferences {
   userId?: string;
   displayName: string;
@@ -84,6 +122,8 @@ export interface UserPreferences {
   echoCancellation: boolean;
   soundCuesEnabled?: boolean;
   roomTheme?: RoomThemeConfig;
+  avatar?: UserAvatarConfig;
+  statusBadge?: ParticipantStatusBadge;
   onboardingDismissed: boolean;
 }
 
@@ -117,6 +157,9 @@ export interface RoomParticipant {
   joinedAt: number;
   mediaState: MediaState;
   handRaised?: boolean;
+  breakoutRoomId?: string | null;
+  avatar?: UserAvatarConfig;
+  statusBadge?: ParticipantStatusBadge;
 }
 
 export interface WaitingGuest {
@@ -124,6 +167,8 @@ export interface WaitingGuest {
   socketId: string;
   displayName: string;
   requestedAt: number;
+  avatar?: UserAvatarConfig;
+  statusBadge?: ParticipantStatusBadge;
 }
 
 export interface ChatAttachment {
@@ -166,6 +211,8 @@ export interface IncomingCallPayload {
   callId: string;
   fromUserId: string;
   fromName: string;
+  fromAvatar?: UserAvatarConfig;
+  fromStatusBadge?: ParticipantStatusBadge;
   createdAt: number;
 }
 
@@ -375,6 +422,20 @@ export interface SavedWhiteboardSnapshot {
   createdAt: number;
   updatedAt: number;
   elements: WhiteboardElement[];
+}
+
+export interface BreakoutRoom {
+  id: string;
+  name: string;
+  assignedUserIds: string[];
+}
+
+export interface BreakoutBroadcastMessage {
+  id: string;
+  roomId: string;
+  senderName: string;
+  message: string;
+  timestamp: number;
 }
 
 export interface NexoraWorkspaceBackup {

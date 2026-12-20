@@ -1,6 +1,10 @@
 import crypto from 'crypto';
 import { config } from '../config/env';
-import { DirectCallRecord } from '../types/signaling';
+import {
+  DirectCallRecord,
+  ParticipantStatusBadge,
+  UserAvatarConfig,
+} from '../types/signaling';
 
 export class CallService {
   private calls = new Map<string, DirectCallRecord>();
@@ -23,6 +27,8 @@ export class CallService {
   initiateCall(params: {
     callerId: string;
     callerName: string;
+    callerAvatar?: UserAvatarConfig;
+    callerStatusBadge?: ParticipantStatusBadge;
     calleeId: string;
     calleeName: string;
     onTimeout: (record: DirectCallRecord) => void;
@@ -44,6 +50,8 @@ export class CallService {
       callId,
       callerId: params.callerId,
       callerName: params.callerName,
+      callerAvatar: params.callerAvatar,
+      callerStatusBadge: params.callerStatusBadge,
       calleeId: params.calleeId,
       calleeName: params.calleeName,
       state: 'ringing',

@@ -460,6 +460,8 @@ export const DirectCallView: React.FC = () => {
           <VideoTile
             stream={directRemoteStream}
             name={activeDirectPeer?.peerName || 'Remote Participant'}
+            avatar={activeDirectPeer?.peerAvatar}
+            statusBadge={activeDirectPeer?.peerStatusBadge}
             audioEnabled={true}
             videoEnabled={Boolean(directRemoteStream?.getVideoTracks().length)}
             audioOutputId={directMedia.selectedAudioOutput}
@@ -584,6 +586,8 @@ export const DirectCallView: React.FC = () => {
             <VideoTile
               stream={directRemoteStream}
               name={activeDirectPeer?.peerName || 'Remote Participant'}
+              avatar={activeDirectPeer?.peerAvatar}
+              statusBadge={activeDirectPeer?.peerStatusBadge}
               audioEnabled={true}
               videoEnabled={Boolean(directRemoteStream?.getVideoTracks().length)}
               audioOutputId={directMedia.selectedAudioOutput}
@@ -593,6 +597,8 @@ export const DirectCallView: React.FC = () => {
               stream={localDisplayStream}
               audioLevelStream={directNoiseSuppression.effectiveStream}
               name={preferences.displayName}
+              avatar={preferences.avatar}
+              statusBadge={preferences.statusBadge}
               isLocal
               muted
               audioEnabled={directMedia.mediaState.audioEnabled}

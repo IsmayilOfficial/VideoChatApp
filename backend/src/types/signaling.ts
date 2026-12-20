@@ -21,6 +21,44 @@ export interface SessionPayload {
   exp: number;
 }
 
+export type AvatarStyle = 'initials' | 'badge-icon' | 'custom';
+
+export type AvatarGradientId =
+  | 'indigo-violet'
+  | 'cyan-ocean'
+  | 'emerald-mint'
+  | 'amber-solar'
+  | 'rose-crimson'
+  | 'slate-obsidian'
+  | 'aurora-prism';
+
+export type AvatarIconId =
+  | 'sparkles'
+  | 'headphones'
+  | 'code'
+  | 'compass'
+  | 'palette'
+  | 'shield'
+  | 'zap'
+  | 'flame';
+
+export type AvatarFrameRing = 'none' | 'aurora' | 'pulse' | 'prism';
+
+export type ParticipantStatusBadge =
+  | 'active'
+  | 'focus'
+  | 'listening'
+  | 'brb'
+  | 'presenting';
+
+export interface UserAvatarConfig {
+  style: AvatarStyle;
+  gradientId: AvatarGradientId;
+  iconId: AvatarIconId;
+  frameRing: AvatarFrameRing;
+  customImageUrl?: string | null;
+}
+
 export interface RoomParticipant {
   userId: string;
   socketId: string;
@@ -29,6 +67,9 @@ export interface RoomParticipant {
   joinedAt: number;
   mediaState: MediaState;
   handRaised?: boolean;
+  breakoutRoomId?: string | null;
+  avatar?: UserAvatarConfig;
+  statusBadge?: ParticipantStatusBadge;
 }
 
 export interface WaitingGuest {
@@ -36,6 +77,8 @@ export interface WaitingGuest {
   socketId: string;
   displayName: string;
   requestedAt: number;
+  avatar?: UserAvatarConfig;
+  statusBadge?: ParticipantStatusBadge;
 }
 
 export interface ChatAttachment {
@@ -129,6 +172,12 @@ export type WhiteboardElement =
   | WhiteboardShapeElement
   | WhiteboardStickyElement;
 
+export interface BreakoutRoom {
+  id: string;
+  name: string;
+  assignedUserIds: string[];
+}
+
 export interface Room {
   id: string;
   title: string;
@@ -143,6 +192,8 @@ export interface Room {
   polls: RoomPoll[];
   transcript: TranscriptEntry[];
   whiteboard: WhiteboardElement[];
+  breakoutOpen: boolean;
+  breakoutRooms: BreakoutRoom[];
 }
 
 export interface RoomPublicSummary {
@@ -160,6 +211,8 @@ export interface DirectCallRecord {
   callId: string;
   callerId: string;
   callerName: string;
+  callerAvatar?: UserAvatarConfig;
+  callerStatusBadge?: ParticipantStatusBadge;
   calleeId: string;
   calleeName: string;
   state: CallLifecycleState;

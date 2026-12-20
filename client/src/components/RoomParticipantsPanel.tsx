@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { RoomParticipant, WaitingGuest } from '../types/nexora';
-import { getInitials } from '../utils/formatters';
+import { AnimatedStatusBadge, UserAvatar } from './UserAvatar';
 
 interface RoomParticipantsPanelProps {
   participants: RoomParticipant[];
@@ -80,11 +80,20 @@ export const RoomParticipantsPanel: React.FC<RoomParticipantsPanelProps> = ({
                   key={guest.userId}
                   className="flex items-center justify-between gap-2 rounded-xl border border-cyan-500/25 bg-cyan-500/5 p-2.5"
                 >
-                  <div className="min-w-0">
-                    <p className="truncate text-xs font-medium text-slate-100">
-                      {guest.displayName}
-                    </p>
-                    <p className="font-mono text-[10px] text-slate-400">{guest.userId}</p>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <UserAvatar
+                      name={guest.displayName}
+                      avatar={guest.avatar}
+                      statusBadge={guest.statusBadge}
+                      size="xs"
+                      animatedRing={false}
+                    />
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium text-slate-100">
+                        {guest.displayName}
+                      </p>
+                      <p className="font-mono text-[10px] text-slate-400">{guest.userId}</p>
+                    </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
@@ -119,9 +128,15 @@ export const RoomParticipantsPanel: React.FC<RoomParticipantsPanelProps> = ({
                 className="flex items-center justify-between gap-2.5 rounded-xl border border-white/10 bg-[#12182B] p-2.5"
               >
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-500/20 font-display text-xs font-semibold text-indigo-200">
-                    {getInitials(p.displayName)}
-                  </div>
+                  <UserAvatar
+                    name={p.displayName}
+                    avatar={p.avatar}
+                    statusBadge={p.statusBadge}
+                    size="xs"
+                    handRaised={p.handRaised}
+                    showStatusDot
+                    animatedRing={false}
+                  />
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <p className="truncate text-xs font-medium text-slate-100">
@@ -132,7 +147,18 @@ export const RoomParticipantsPanel: React.FC<RoomParticipantsPanelProps> = ({
                         <Crown className="h-3 w-3 shrink-0 text-amber-400" aria-label="Host" />
                       )}
                     </div>
-                    <p className="truncate font-mono text-[10px] text-slate-500">{p.userId}</p>
+                    <div className="mt-0.5 flex items-center gap-1.5">
+                      <p className="truncate font-mono text-[10px] text-slate-500">{p.userId}</p>
+                      {!p.mediaState.videoEnabled && p.statusBadge && p.statusBadge !== 'active' && (
+                        <AnimatedStatusBadge
+                          statusBadge={p.statusBadge}
+                          audioEnabled={p.mediaState.audioEnabled}
+                          handRaised={p.handRaised}
+                          compact
+                          className="px-1.5 py-0 text-[10px]"
+                        />
+                      )}
+                    </div>
                   </div>
                 </div>
 

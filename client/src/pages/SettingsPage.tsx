@@ -12,7 +12,12 @@ import {
   Volume2,
 } from 'lucide-react';
 import { AudioLevelIndicator } from '../components/AudioLevelIndicator';
+import { AvatarEditorContent } from '../components/AvatarEditorContent';
 import { VideoTile } from '../components/VideoTile';
+import {
+  normalizeParticipantStatus,
+  normalizeUserAvatarConfig,
+} from '../constants/avatars';
 import { useNexora } from '../context/NexoraContext';
 import { useAudioLevel } from '../hooks/useAudioLevel';
 import { useMediaDevices } from '../hooks/useMediaDevices';
@@ -193,6 +198,21 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
 
+          <div className="rounded-2xl border border-white/10 bg-[#0A0F1D] p-4">
+            <h3 className="mb-3 font-display text-sm font-semibold text-slate-100">
+              Avatar &amp; Camera-Off Status Badge
+            </h3>
+            <AvatarEditorContent
+              displayName={displayName.trim() || preferences.displayName}
+              avatar={normalizeUserAvatarConfig(preferences.avatar)}
+              statusBadge={normalizeParticipantStatus(preferences.statusBadge)}
+              onChangeAvatar={(nextAvatar) => void updatePreferences({ avatar: nextAvatar })}
+              onChangeStatusBadge={(nextStatus) =>
+                void updatePreferences({ statusBadge: nextStatus })
+              }
+            />
+          </div>
+
           <div className="space-y-2.5 pt-2">
             <label className="flex cursor-pointer items-center justify-between rounded-xl border border-white/10 bg-[#12182B]/70 px-4 py-3">
               <span className="text-sm text-slate-200">Echo Cancellation</span>
@@ -335,6 +355,8 @@ export const SettingsPage: React.FC = () => {
           stream={previewMedia.localStream}
           audioLevelStream={previewNoise.effectiveStream}
           name={preferences.displayName}
+          avatar={preferences.avatar}
+          statusBadge={preferences.statusBadge}
           isLocal
           muted
           audioEnabled={previewMedia.mediaState.audioEnabled}

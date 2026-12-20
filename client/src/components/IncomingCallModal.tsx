@@ -2,7 +2,7 @@ import React from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Phone, PhoneIncoming, PhoneOff, X } from 'lucide-react';
 import { useNexora } from '../context/NexoraContext';
-import { getInitials } from '../utils/formatters';
+import { AnimatedStatusBadge, UserAvatar } from './UserAvatar';
 
 export const IncomingCallModal: React.FC = () => {
   const {
@@ -33,8 +33,14 @@ export const IncomingCallModal: React.FC = () => {
             aria-label="Incoming video call"
             className="w-full max-w-sm rounded-2xl border border-indigo-500/30 bg-[#0D1221] p-6 text-center shadow-2xl"
           >
-            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full border border-cyan-400/40 bg-indigo-500/15 font-display text-xl font-semibold text-indigo-100">
-              {getInitials(incomingCall.fromName)}
+            <div className="flex justify-center">
+              <UserAvatar
+                name={incomingCall.fromName}
+                avatar={incomingCall.fromAvatar}
+                statusBadge={incomingCall.fromStatusBadge}
+                size="lg"
+                speaking
+              />
             </div>
 
             <div className="mt-4 flex items-center justify-center gap-1.5 text-xs font-medium text-cyan-400">
@@ -46,6 +52,11 @@ export const IncomingCallModal: React.FC = () => {
               {incomingCall.fromName}
             </h2>
             <p className="mt-1 font-mono text-xs text-slate-400">{incomingCall.fromUserId}</p>
+            {incomingCall.fromStatusBadge && incomingCall.fromStatusBadge !== 'active' && (
+              <div className="mt-2 flex justify-center">
+                <AnimatedStatusBadge statusBadge={incomingCall.fromStatusBadge} compact />
+              </div>
+            )}
 
             <div className="mt-6 grid grid-cols-2 gap-3">
               <button
@@ -86,8 +97,13 @@ export const IncomingCallModal: React.FC = () => {
             aria-label="Outgoing video call"
             className="w-full max-w-sm rounded-2xl border border-white/10 bg-[#0D1221] p-6 text-center shadow-2xl"
           >
-            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full border border-indigo-400/35 bg-indigo-500/15 font-display text-xl font-semibold text-indigo-100">
-              {getInitials(activeDirectPeer.peerName)}
+            <div className="flex justify-center">
+              <UserAvatar
+                name={activeDirectPeer.peerName}
+                avatar={activeDirectPeer.peerAvatar}
+                statusBadge={activeDirectPeer.peerStatusBadge}
+                size="lg"
+              />
             </div>
 
             <p className="mt-4 text-xs font-medium text-indigo-300">Calling...</p>

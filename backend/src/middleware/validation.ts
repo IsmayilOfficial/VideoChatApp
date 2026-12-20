@@ -25,12 +25,60 @@ export const verifyRoomSchema = z.object({
   passcode: z.string().trim().max(32).optional(),
 });
 
+export const AVATAR_STYLES = ['initials', 'badge-icon', 'custom'] as const;
+export const AVATAR_GRADIENTS = [
+  'indigo-violet',
+  'cyan-ocean',
+  'emerald-mint',
+  'amber-solar',
+  'rose-crimson',
+  'slate-obsidian',
+  'aurora-prism',
+] as const;
+export const AVATAR_ICONS = [
+  'sparkles',
+  'headphones',
+  'code',
+  'compass',
+  'palette',
+  'shield',
+  'zap',
+  'flame',
+] as const;
+export const AVATAR_FRAME_RINGS = ['none', 'aurora', 'pulse', 'prism'] as const;
+export const PARTICIPANT_STATUS_BADGES = [
+  'active',
+  'focus',
+  'listening',
+  'brb',
+  'presenting',
+] as const;
+
+export const userAvatarSchema = z.object({
+  style: z.enum(AVATAR_STYLES),
+  gradientId: z.enum(AVATAR_GRADIENTS),
+  iconId: z.enum(AVATAR_ICONS),
+  frameRing: z.enum(AVATAR_FRAME_RINGS),
+  customImageUrl: z
+    .string()
+    .max(220_000)
+    .regex(/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/, 'Invalid avatar image format')
+    .nullable()
+    .optional(),
+});
+
+export const participantStatusBadgeSchema = z.enum(PARTICIPANT_STATUS_BADGES);
+
 export const callInitiateSchema = z.object({
   targetUserId: z.string().regex(/^NX-[A-Z0-9]{4}-[A-Z0-9]{4}$/, 'Invalid NEXORA ID format'),
+  avatar: userAvatarSchema.optional(),
+  statusBadge: participantStatusBadgeSchema.optional(),
 });
 
 export const callIdSchema = z.object({
   callId: z.string().uuid('Invalid call ID'),
+  avatar: userAvatarSchema.optional(),
+  statusBadge: participantStatusBadgeSchema.optional(),
 });
 
 export const mediaStateSchema = z.object({
@@ -43,6 +91,8 @@ export const roomJoinSchema = z.object({
   roomId: roomIdParamSchema,
   passcode: z.string().trim().max(32).optional(),
   mediaState: mediaStateSchema.optional(),
+  avatar: userAvatarSchema.optional(),
+  statusBadge: participantStatusBadgeSchema.optional(),
 });
 
 export const roomHostActionSchema = z.object({
@@ -59,6 +109,16 @@ export const roomMediaUpdateSchema = z.object({
   roomId: roomIdParamSchema,
   mediaState: mediaStateSchema,
 });
+
+export const roomProfileUpdateSchema = z
+  .object({
+    roomId: roomIdParamSchema,
+    avatar: userAvatarSchema.optional(),
+    statusBadge: participantStatusBadgeSchema.optional(),
+  })
+  .refine((data) => data.avatar !== undefined || data.statusBadge !== undefined, {
+    message: 'Provide an avatar or statusBadge update.',
+  });
 
 export const MAX_CHAT_ATTACHMENT_BYTES = 512 * 1024;
 
@@ -291,4 +351,47 @@ export const roomWhiteboardDeleteSchema = z.object({
 export const roomWhiteboardClearSchema = z.object({
   roomId: roomIdParamSchema,
 });
+
+const breakoutRoomIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(32)
+  .regex(/^[a-zA-Z0-9_-]+$/, 'Invalid breakout room identifier');
+
+export const roomBreakoutConfigureSchema = z.object({
+  roomId: roomIdParamSchema,
+  rooms: z
+    .array(
+      z.object({
+        id: breakoutRoomIdSchema.optional(),
+        name: z.string().trim().min(1).max(40),
+        assignedUserIds: z
+          .array(z.string().regex(/^NX-[A-Z0-9]{4}-[A-Z0-9]{4}$/))
+          .max(50)
+          .optional()
+          .default([]),
+      })
+    )
+    .min(1)
+    .max(6),
+  autoAssign: z.boolean().optional().default(false),
+});
+
+export const roomBreakoutToggleSchema = z.object({
+  roomId: roomIdParamSchema,
+  open: z.boolean(),
+});
+
+export const roomBreakoutMoveSchema = z.object({
+  roomId: roomIdParamSchema,
+  targetUserId: z.string().regex(/^NX-[A-Z0-9]{4}-[A-Z0-9]{4}$/),
+  breakoutRoomId: breakoutRoomIdSchema.nullable(),
+});
+
+export const roomBreakoutBroadcastSchema = z.object({
+  roomId: roomIdParamSchema,
+  message: z.string().trim().min(1).max(300),
+});
+
 

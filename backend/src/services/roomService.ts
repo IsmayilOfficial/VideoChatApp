@@ -1,14 +1,17 @@
 import crypto from 'crypto';
 import { MAX_CHAT_ATTACHMENT_BYTES } from '../middleware/validation';
 import {
+  BreakoutRoom,
   ChatAttachment,
   ChatMessage,
   MediaState,
+  ParticipantStatusBadge,
   Room,
   RoomParticipant,
   RoomPoll,
   RoomPublicSummary,
   TranscriptEntry,
+  UserAvatarConfig,
   WaitingGuest,
   WhiteboardElement,
   WhiteboardPoint,
@@ -72,6 +75,8 @@ export class RoomService {
       polls: [],
       transcript: [],
       whiteboard: [],
+      breakoutOpen: false,
+      breakoutRooms: [],
     };
 
     this.rooms.set(id, room);
@@ -120,6 +125,8 @@ export class RoomService {
     displayName: string;
     passcode?: string;
     mediaState?: MediaState;
+    avatar?: UserAvatarConfig;
+    statusBadge?: ParticipantStatusBadge;
   }):
     | { status: 'joined'; room: Room; participant: RoomParticipant }
     | { status: 'waiting'; room: Room; guest: WaitingGuest }
@@ -138,6 +145,12 @@ export class RoomService {
       existingParticipant.displayName = sanitizeDisplayName(params.displayName) || existingParticipant.displayName;
       if (params.mediaState) {
         existingParticipant.mediaState = params.mediaState;
+      }
+      if (params.avatar !== undefined) {
+        existingParticipant.avatar = params.avatar;
+      }
+      if (params.statusBadge !== undefined) {
+        existingParticipant.statusBadge = params.statusBadge;
       }
       return { status: 'joined', room, participant: existingParticipant };
     }
@@ -160,6 +173,8 @@ export class RoomService {
         socketId: params.socketId,
         displayName: cleanName,
         requestedAt: Date.now(),
+        avatar: params.avatar,
+        statusBadge: params.statusBadge,
       };
       room.waiting.set(params.userId, guest);
       return { status: 'waiting', room, guest };
@@ -177,6 +192,9 @@ export class RoomService {
         screenSharing: false,
       },
       handRaised: false,
+      breakoutRoomId: null,
+      avatar: params.avatar,
+      statusBadge: params.statusBadge ?? 'active',
     };
     room.participants.set(params.userId, participant);
     return { status: 'joined', room, participant };
@@ -204,6 +222,9 @@ export class RoomService {
         screenSharing: false,
       },
       handRaised: false,
+      breakoutRoomId: null,
+      avatar: guest.avatar,
+      statusBadge: guest.statusBadge ?? 'active',
     };
     room.participants.set(guest.userId, participant);
     return { room, participant };
@@ -240,6 +261,24 @@ export class RoomService {
     const participant = room.participants.get(userId);
     if (!participant) return null;
     participant.mediaState = mediaState;
+    return participant;
+  }
+
+  updateParticipantProfile(
+    roomId: string,
+    userId: string,
+    profile: { avatar?: UserAvatarConfig; statusBadge?: ParticipantStatusBadge }
+  ): RoomParticipant | null {
+    const room = this.getRoom(roomId);
+    if (!room) return null;
+    const participant = room.participants.get(userId);
+    if (!participant) return null;
+    if (profile.avatar !== undefined) {
+      participant.avatar = profile.avatar;
+    }
+    if (profile.statusBadge !== undefined) {
+      participant.statusBadge = profile.statusBadge;
+    }
     return participant;
   }
 
@@ -711,6 +750,9 @@ export class RoomService {
 
     room.participants.delete(userId);
     room.waiting.delete(userId);
+    for (const br of room.breakoutRooms) {
+      br.assignedUserIds = br.assignedUserIds.filter((id) => id !== userId);
+    }
 
     let newHostId: string | null = null;
     if (room.hostId === userId && room.participants.size > 0) {
@@ -727,6 +769,133 @@ export class RoomService {
     }
 
     return { room, removedParticipant, removedWaiting, newHostId, roomDeleted };
+  }
+
+  configureBreakoutRooms(
+    roomId: string,
+    hostId: string,
+    input: {
+      rooms: Array<{ id?: string; name: string; assignedUserIds?: string[] }>;
+      autoAssign?: boolean;
+    }
+  ): Room | null {
+    const room = this.getRoom(roomId);
+    if (!room || room.hostId !== hostId) return null;
+
+    const usedIds = new Set<string>();
+    const nextRooms: BreakoutRoom[] = input.rooms.slice(0, 6).map((r, idx) => {
+      let id = r.id?.trim() || `br-${idx + 1}`;
+      if (usedIds.has(id)) {
+        id = `br-${idx + 1}-${Math.random().toString(36).slice(2, 5)}`;
+      }
+      usedIds.add(id);
+      const cleanName = sanitizeDisplayName(r.name) || `Room ${idx + 1}`;
+      return {
+        id,
+        name: cleanName.slice(0, 40),
+        assignedUserIds: [],
+      };
+    });
+
+    if (input.autoAssign) {
+      const assignable = Array.from(room.participants.values()).filter(
+        (p) => p.userId !== room.hostId
+      );
+      assignable.forEach((p, idx) => {
+        const targetRoom = nextRooms[idx % nextRooms.length];
+        targetRoom.assignedUserIds.push(p.userId);
+      });
+    } else {
+      const assignedGlobal = new Set<string>();
+      input.rooms.slice(0, nextRooms.length).forEach((rawRoom, idx) => {
+        for (const uid of rawRoom.assignedUserIds || []) {
+          if (room.participants.has(uid) && !assignedGlobal.has(uid)) {
+            assignedGlobal.add(uid);
+            nextRooms[idx].assignedUserIds.push(uid);
+          }
+        }
+      });
+    }
+
+    room.breakoutRooms = nextRooms;
+
+    if (room.breakoutOpen) {
+      const assignmentMap = new Map<string, string>();
+      for (const br of nextRooms) {
+        for (const uid of br.assignedUserIds) {
+          assignmentMap.set(uid, br.id);
+        }
+      }
+      for (const participant of room.participants.values()) {
+        participant.breakoutRoomId = assignmentMap.get(participant.userId) ?? null;
+      }
+    }
+
+    return room;
+  }
+
+  setBreakoutOpen(roomId: string, hostId: string, open: boolean): Room | null {
+    const room = this.getRoom(roomId);
+    if (!room || room.hostId !== hostId) return null;
+
+    if (open) {
+      if (room.breakoutRooms.length === 0) {
+        this.configureBreakoutRooms(roomId, hostId, {
+          rooms: [{ name: 'Breakout 1' }, { name: 'Breakout 2' }],
+          autoAssign: true,
+        });
+      }
+      room.breakoutOpen = true;
+      const assignmentMap = new Map<string, string>();
+      for (const br of room.breakoutRooms) {
+        for (const uid of br.assignedUserIds) {
+          assignmentMap.set(uid, br.id);
+        }
+      }
+      for (const participant of room.participants.values()) {
+        participant.breakoutRoomId = assignmentMap.get(participant.userId) ?? null;
+      }
+    } else {
+      room.breakoutOpen = false;
+      for (const participant of room.participants.values()) {
+        participant.breakoutRoomId = null;
+      }
+    }
+
+    return room;
+  }
+
+  moveParticipantBreakout(
+    roomId: string,
+    actorId: string,
+    targetUserId: string,
+    breakoutRoomId: string | null
+  ): Room | null {
+    const room = this.getRoom(roomId);
+    if (!room) return null;
+    const isHost = room.hostId === actorId;
+    const isSelfReturningToMain = actorId === targetUserId && breakoutRoomId === null;
+    if (!isHost && !isSelfReturningToMain) return null;
+
+    const target = room.participants.get(targetUserId);
+    if (!target) return null;
+
+    if (breakoutRoomId !== null && !room.breakoutRooms.some((br) => br.id === breakoutRoomId)) {
+      return null;
+    }
+
+    for (const br of room.breakoutRooms) {
+      br.assignedUserIds = br.assignedUserIds.filter((id) => id !== targetUserId);
+      if (br.id === breakoutRoomId) {
+        br.assignedUserIds.push(targetUserId);
+      }
+    }
+
+    if (room.breakoutOpen) {
+      target.breakoutRoomId = breakoutRoomId;
+    }
+
+    return room;
   }
 
   removeUserFromAllRooms(userId: string): Array<{
@@ -768,7 +937,13 @@ export class RoomService {
   areUsersInSameRoom(roomId: string, userA: string, userB: string): boolean {
     const room = this.getRoom(roomId);
     if (!room) return false;
-    return room.participants.has(userA) && room.participants.has(userB);
+    const pA = room.participants.get(userA);
+    const pB = room.participants.get(userB);
+    if (!pA || !pB) return false;
+    if (room.breakoutOpen) {
+      return (pA.breakoutRoomId || null) === (pB.breakoutRoomId || null);
+    }
+    return true;
   }
 
   serializeParticipants(room: Room): RoomParticipant[] {

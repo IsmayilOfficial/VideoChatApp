@@ -14,6 +14,7 @@ import {
   LayoutGrid,
   Lock,
   Maximize2,
+  Megaphone,
   MessageSquare,
   Mic,
   MicOff,
@@ -25,10 +26,13 @@ import {
   PenTool,
   PhoneOff,
   PictureInPicture2,
+  Radio,
   Settings2,
   Share2,
   Signal,
   Smile,
+  Sparkles,
+  Split,
   Square,
   Subtitles,
   Users,
@@ -37,6 +41,7 @@ import {
 } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { AudioLevelIndicator } from '../components/AudioLevelIndicator';
+import { AvatarCustomizerPanel } from '../components/AvatarCustomizerPanel';
 import { BackgroundEffectsPanel } from '../components/BackgroundEffectsPanel';
 import { DeviceSettingsPanel } from '../components/DeviceSettingsPanel';
 import {
@@ -50,6 +55,7 @@ import {
   REACTION_CHOICES,
   ReactionsOverlay,
 } from '../components/ReactionsOverlay';
+import { RoomBreakoutsPanel } from '../components/RoomBreakoutsPanel';
 import { RoomChatPanel } from '../components/RoomChatPanel';
 import { RoomParticipantsPanel } from '../components/RoomParticipantsPanel';
 import { RoomPollsPanel } from '../components/RoomPollsPanel';
@@ -58,11 +64,16 @@ import { TranscriptPanel, InterimCaptionItem } from '../components/TranscriptPan
 import { VideoTile } from '../components/VideoTile';
 import { WhiteboardStage } from '../components/WhiteboardStage';
 import {
+  normalizeParticipantStatus,
+  normalizeUserAvatarConfig,
+} from '../constants/avatars';
+import {
   DEFAULT_ROOM_THEME,
   normalizeRoomThemeConfig,
   resolveRoomThemeAppearance,
 } from '../constants/roomThemes';
 import { useNexora } from '../context/NexoraContext';
+import { useActiveSpeaker } from '../hooks/useActiveSpeaker';
 import { useAudioLevel } from '../hooks/useAudioLevel';
 import { useCallKeyboardShortcuts } from '../hooks/useCallKeyboardShortcuts';
 import {
@@ -79,17 +90,21 @@ import {
   verifyRoomPasscode,
 } from '../services/api';
 import {
+  BreakoutBroadcastMessage,
+  BreakoutRoom,
   ChatAttachment,
   ChatMessage,
   ConnectionQualityMetrics,
   FloatingReaction,
   GeneratedMeetingNotes,
   MeetingLayoutMode,
+  ParticipantStatusBadge,
   RoomParticipant,
   RoomPoll,
   RoomSummary,
   RoomThemeConfig,
   TranscriptEntry,
+  UserAvatarConfig,
   WaitingGuest,
   WhiteboardElement,
   WhiteboardElementInput,
@@ -200,11 +215,17 @@ export const MeetingRoomPage: React.FC = () => {
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [effectsOpen, setEffectsOpen] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
+  const [avatarOpen, setAvatarOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [reactionsOpen, setReactionsOpen] = useState(false);
   const [reactions, setReactions] = useState<FloatingReaction[]>([]);
   const [layoutMode, setLayoutMode] = useState<MeetingLayoutMode>('gallery');
+  const [autoSpotlight, setAutoSpotlight] = useState(true);
   const [pinnedUserId, setPinnedUserId] = useState<string | null>(null);
+  const [breakoutOpen, setBreakoutOpen] = useState(false);
+  const [breakoutRooms, setBreakoutRooms] = useState<BreakoutRoom[]>([]);
+  const [breakoutsModalOpen, setBreakoutsModalOpen] = useState(false);
+  const [breakoutBroadcast, setBreakoutBroadcast] = useState<BreakoutBroadcastMessage | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -216,6 +237,10 @@ export const MeetingRoomPage: React.FC = () => {
   const sidePanelOpenRef = useRef(false);
   const activeTabRef = useRef<SideTab>('chat');
   const whiteboardOpenRef = useRef(false);
+  const breakoutOpenRef = useRef(false);
+  const localBreakoutIdRef = useRef<string | null>(null);
+  const participantsRef = useRef<RoomParticipant[]>([]);
+  const breakoutBroadcastTimerRef = useRef<number | null>(null);
   const soundCuesEnabledRef = useRef(preferences.soundCuesEnabled !== false);
   const joinedAtRef = useRef<number>(0);
   const peerEnginesRef = useRef<Map<string, PeerEngine>>(new Map());
@@ -225,10 +250,34 @@ export const MeetingRoomPage: React.FC = () => {
   const screenSharingRef = useRef(false);
   const screenStreamRef = useRef<MediaStream | null>(null);
 
+  const localBreakoutRoomId = useMemo(() => {
+    if (!breakoutOpen) return null;
+    const mine = participants.find((p) => p.userId === userId);
+    return mine?.breakoutRoomId ?? null;
+  }, [breakoutOpen, participants, userId]);
+
+  const visibleRemoteParticipants = useMemo(() => {
+    return participants.filter((p) => {
+      if (p.userId === userId) return false;
+      if (!breakoutOpen) return true;
+      return (p.breakoutRoomId ?? null) === localBreakoutRoomId;
+    });
+  }, [breakoutOpen, localBreakoutRoomId, participants, userId]);
+
+  const allVisibleTileIds = useMemo(
+    () => [userId, ...visibleRemoteParticipants.map((p) => p.userId)],
+    [userId, visibleRemoteParticipants]
+  );
+
+  const { activeSpeakerId, reportAudioActivity } = useActiveSpeaker(allVisibleTileIds);
+
   stageRef.current = stage;
   sidePanelOpenRef.current = sidePanelOpen;
   activeTabRef.current = activeTab;
   whiteboardOpenRef.current = whiteboardOpen;
+  breakoutOpenRef.current = breakoutOpen;
+  localBreakoutIdRef.current = localBreakoutRoomId;
+  participantsRef.current = participants;
   soundCuesEnabledRef.current = preferences.soundCuesEnabled !== false;
   effectiveStreamRef.current = background.effectiveStream;
   effectiveAudioStreamRef.current = noiseSuppression.effectiveStream;
@@ -312,6 +361,9 @@ export const MeetingRoomPage: React.FC = () => {
     return () => {
       if (recentCaptionTimerRef.current !== null) {
         window.clearTimeout(recentCaptionTimerRef.current);
+      }
+      if (breakoutBroadcastTimerRef.current !== null) {
+        window.clearTimeout(breakoutBroadcastTimerRef.current);
       }
     };
   }, []);
@@ -401,12 +453,63 @@ export const MeetingRoomPage: React.FC = () => {
     [iceConfig.iceServers, normalizedRoomId, socket, userId]
   );
 
+  // Reconcile WebRTC peer connections when breakout room visibility changes
+  useEffect(() => {
+    if (stage !== 'active') return;
+    const allowedIds = new Set(visibleRemoteParticipants.map((p) => p.userId));
+    const removedIds: string[] = [];
+
+    for (const [peerId, engine] of peerEnginesRef.current.entries()) {
+      if (!allowedIds.has(peerId)) {
+        engine.destroy();
+        peerEnginesRef.current.delete(peerId);
+        removedIds.push(peerId);
+      }
+    }
+
+    if (removedIds.length > 0) {
+      setRemoteStreams((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const id of removedIds) {
+          if (id in next) {
+            delete next[id];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+      setPeerQualities((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const id of removedIds) {
+          if (id in next) {
+            delete next[id];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+
+    const outgoingStream = getOutgoingStream();
+    for (const peer of visibleRemoteParticipants) {
+      if (!peerEnginesRef.current.has(peer.userId)) {
+        createPeerConnection(peer.userId, outgoingStream);
+      }
+    }
+  }, [breakoutOpen, createPeerConnection, getOutgoingStream, stage, visibleRemoteParticipants]);
+
   // Initial Room Load & Media Prep
   useEffect(() => {
     let active = true;
     const init = async () => {
       setStage('loading');
       setRoomError(null);
+      setBreakoutOpen(false);
+      setBreakoutRooms([]);
+      setBreakoutBroadcast(null);
+      setBreakoutsModalOpen(false);
       try {
         const summary = await getRoomSummary(normalizedRoomId);
         if (!active) return;
@@ -467,8 +570,11 @@ export const MeetingRoomPage: React.FC = () => {
       transcript?: TranscriptEntry[];
       polls?: RoomPoll[];
       whiteboard?: WhiteboardElement[];
+      breakoutOpen?: boolean;
+      breakoutRooms?: BreakoutRoom[];
     }) => {
       if (payload.roomId !== normalizedRoomId) return;
+      const nextBreakoutOpen = Boolean(payload.breakoutOpen);
       joinedAtRef.current = Date.now();
       setRoomSummary(payload.room);
       setHostId(payload.hostId);
@@ -477,15 +583,19 @@ export const MeetingRoomPage: React.FC = () => {
       setPolls(payload.polls || []);
       setWhiteboardElements(payload.whiteboard || []);
       setTranscriptEntries(payload.transcript || []);
+      setBreakoutOpen(nextBreakoutOpen);
+      setBreakoutRooms(payload.breakoutRooms || []);
       setStage('active');
       playSoundCue('connected', soundCuesEnabledRef.current);
 
       const outgoingStream = getOutgoingStream();
+      const myJoined = payload.participants.find((p) => p.userId === userId);
+      const myScope = nextBreakoutOpen ? (myJoined?.breakoutRoomId ?? null) : null;
 
       for (const peer of payload.participants) {
-        if (peer.userId !== userId) {
-          createPeerConnection(peer.userId, outgoingStream);
-        }
+        if (peer.userId === userId) continue;
+        if (nextBreakoutOpen && (peer.breakoutRoomId ?? null) !== myScope) continue;
+        createPeerConnection(peer.userId, outgoingStream);
       }
     };
 
@@ -506,7 +616,12 @@ export const MeetingRoomPage: React.FC = () => {
         if (prev.some((p) => p.userId === payload.participant.userId)) return prev;
         return [...prev, payload.participant];
       });
-      if (payload.participant.userId !== userId && stageRef.current === 'active') {
+      if (
+        payload.participant.userId !== userId &&
+        stageRef.current === 'active' &&
+        (!breakoutOpenRef.current ||
+          (payload.participant.breakoutRoomId ?? null) === localBreakoutIdRef.current)
+      ) {
         createPeerConnection(payload.participant.userId, getOutgoingStream());
       }
     };
@@ -547,6 +662,28 @@ export const MeetingRoomPage: React.FC = () => {
       setParticipants((prev) =>
         prev.map((p) =>
           p.userId === payload.userId ? { ...p, mediaState: payload.mediaState } : p
+        )
+      );
+    };
+
+    const handleParticipantProfile = (payload: {
+      roomId: string;
+      userId: string;
+      avatar?: UserAvatarConfig;
+      statusBadge?: ParticipantStatusBadge;
+    }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      setParticipants((prev) =>
+        prev.map((p) =>
+          p.userId === payload.userId
+            ? {
+                ...p,
+                ...(payload.avatar ? { avatar: normalizeUserAvatarConfig(payload.avatar) } : {}),
+                ...(payload.statusBadge
+                  ? { statusBadge: normalizeParticipantStatus(payload.statusBadge) }
+                  : {}),
+              }
+            : p
         )
       );
     };
@@ -613,6 +750,12 @@ export const MeetingRoomPage: React.FC = () => {
       sdp: RTCSessionDescriptionInit;
     }) => {
       if (payload.roomId !== normalizedRoomId || stageRef.current !== 'active') return;
+      if (breakoutOpenRef.current) {
+        const sender = participantsRef.current.find((p) => p.userId === payload.fromUserId);
+        if (sender && (sender.breakoutRoomId ?? null) !== localBreakoutIdRef.current) {
+          return;
+        }
+      }
       const engine = createPeerConnection(payload.fromUserId, getOutgoingStream());
       await engine?.handleRemoteSdp(payload.sdp);
     };
@@ -833,11 +976,54 @@ export const MeetingRoomPage: React.FC = () => {
       }
     };
 
+    const handleBreakoutState = (payload: {
+      roomId: string;
+      open: boolean;
+      rooms: BreakoutRoom[];
+      participants: RoomParticipant[];
+    }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      setBreakoutOpen(payload.open);
+      setBreakoutRooms(payload.rooms || []);
+      setParticipants(payload.participants || []);
+      setPinnedUserId(null);
+
+      if (payload.open) {
+        const mine = (payload.participants || []).find((p) => p.userId === userId);
+        const assigned = (payload.rooms || []).find((r) => r.id === mine?.breakoutRoomId);
+        pushToast({
+          type: 'info',
+          title: 'Breakout Sessions Active',
+          message: assigned ? `You are in ${assigned.name}.` : 'You are on the Main Stage.',
+        });
+      } else {
+        pushToast({
+          type: 'info',
+          title: 'Returned to Main Stage',
+          message: 'Breakout sessions have ended.',
+        });
+      }
+    };
+
+    const handleBreakoutBroadcast = (payload: BreakoutBroadcastMessage) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      setBreakoutBroadcast(payload);
+      playSoundCue('notification', soundCuesEnabledRef.current);
+      if (breakoutBroadcastTimerRef.current !== null) {
+        window.clearTimeout(breakoutBroadcastTimerRef.current);
+      }
+      breakoutBroadcastTimerRef.current = window.setTimeout(() => {
+        setBreakoutBroadcast(null);
+        breakoutBroadcastTimerRef.current = null;
+      }, 10000);
+    };
+
     socket.on('room:admitted', handleAdmitted);
     socket.on('room:denied', handleDenied);
     socket.on('room:participant-joined', handleParticipantJoined);
     socket.on('room:participant-left', handleParticipantLeft);
     socket.on('room:participant-media', handleParticipantMedia);
+    socket.on('room:participant-profile', handleParticipantProfile);
     socket.on('room:hand-updated', handleHandUpdated);
     socket.on('room:reaction', handleReaction);
     socket.on('room:muted-all', handleMutedAll);
@@ -849,6 +1035,8 @@ export const MeetingRoomPage: React.FC = () => {
     socket.on('room:whiteboard-updated', handleWhiteboardUpdated);
     socket.on('room:whiteboard-deleted', handleWhiteboardDeleted);
     socket.on('room:whiteboard-cleared', handleWhiteboardCleared);
+    socket.on('room:breakout-state', handleBreakoutState);
+    socket.on('room:breakout-broadcast', handleBreakoutBroadcast);
     socket.on('room:waiting-updated', handleWaitingUpdated);
     socket.on('room:host-changed', handleHostChanged);
     socket.on('room:lock-changed', handleLockChanged);
@@ -866,6 +1054,7 @@ export const MeetingRoomPage: React.FC = () => {
       socket.off('room:participant-joined', handleParticipantJoined);
       socket.off('room:participant-left', handleParticipantLeft);
       socket.off('room:participant-media', handleParticipantMedia);
+      socket.off('room:participant-profile', handleParticipantProfile);
       socket.off('room:hand-updated', handleHandUpdated);
       socket.off('room:reaction', handleReaction);
       socket.off('room:muted-all', handleMutedAll);
@@ -877,6 +1066,8 @@ export const MeetingRoomPage: React.FC = () => {
       socket.off('room:whiteboard-updated', handleWhiteboardUpdated);
       socket.off('room:whiteboard-deleted', handleWhiteboardDeleted);
       socket.off('room:whiteboard-cleared', handleWhiteboardCleared);
+      socket.off('room:breakout-state', handleBreakoutState);
+      socket.off('room:breakout-broadcast', handleBreakoutBroadcast);
       socket.off('room:waiting-updated', handleWaitingUpdated);
       socket.off('room:host-changed', handleHostChanged);
       socket.off('room:lock-changed', handleLockChanged);
@@ -924,6 +1115,8 @@ export const MeetingRoomPage: React.FC = () => {
           roomId: normalizedRoomId,
           passcode: passcodeInput || undefined,
           mediaState: media.mediaState,
+          avatar: normalizeUserAvatarConfig(preferences.avatar),
+          statusBadge: normalizeParticipantStatus(preferences.statusBadge),
         },
         (res: {
           ok: boolean;
@@ -937,6 +1130,8 @@ export const MeetingRoomPage: React.FC = () => {
           transcript?: TranscriptEntry[];
           polls?: RoomPoll[];
           whiteboard?: WhiteboardElement[];
+          breakoutOpen?: boolean;
+          breakoutRooms?: BreakoutRoom[];
         }) => {
           setJoining(false);
           if (!res?.ok) {
@@ -953,23 +1148,29 @@ export const MeetingRoomPage: React.FC = () => {
             return;
           }
 
+          const nextBreakoutOpen = Boolean(res.breakoutOpen);
+          const joinedList = res.participants || [];
           joinedAtRef.current = Date.now();
           if (res.room) setRoomSummary(res.room);
           if (res.hostId) setHostId(res.hostId);
-          setParticipants(res.participants || []);
+          setParticipants(joinedList);
           setWaiting(res.waiting || []);
           setMessages(res.messages || []);
           setPolls(res.polls || []);
           setWhiteboardElements(res.whiteboard || []);
           setTranscriptEntries(res.transcript || []);
+          setBreakoutOpen(nextBreakoutOpen);
+          setBreakoutRooms(res.breakoutRooms || []);
           setStage('active');
           playSoundCue('connected', soundCuesEnabledRef.current);
 
           const outgoingStream = getOutgoingStream();
-          for (const peer of res.participants || []) {
-            if (peer.userId !== userId) {
-              createPeerConnection(peer.userId, outgoingStream);
-            }
+          const myJoined = joinedList.find((p) => p.userId === userId);
+          const myScope = nextBreakoutOpen ? (myJoined?.breakoutRoomId ?? null) : null;
+          for (const peer of joinedList) {
+            if (peer.userId === userId) continue;
+            if (nextBreakoutOpen && (peer.breakoutRoomId ?? null) !== myScope) continue;
+            createPeerConnection(peer.userId, outgoingStream);
           }
         }
       );
@@ -1096,8 +1297,7 @@ export const MeetingRoomPage: React.FC = () => {
         videoStream: localVideo,
       },
     ];
-    for (const peer of participants) {
-      if (peer.userId === userId) continue;
+    for (const peer of visibleRemoteParticipants) {
       const remoteStream = remoteStreams[peer.userId] || null;
       list.push({
         id: peer.userId,
@@ -1112,10 +1312,10 @@ export const MeetingRoomPage: React.FC = () => {
     media.mediaState.screenSharing,
     media.screenStream,
     noiseSuppression.effectiveStream,
-    participants,
     preferences.displayName,
     remoteStreams,
     userId,
+    visibleRemoteParticipants,
   ]);
 
   const recorder = useCallRecorder({
@@ -1338,6 +1538,80 @@ export const MeetingRoomPage: React.FC = () => {
       title: 'Whiteboard Saved',
       message: 'Snapshot saved to local browser storage & JSON backup.',
     });
+  };
+
+  const handleConfigureBreakoutRooms = (
+    rooms: Array<{ id?: string; name: string; assignedUserIds?: string[] }>,
+    autoAssign = false
+  ) => {
+    socket?.emit(
+      'room:breakout-configure',
+      { roomId: normalizedRoomId, rooms, autoAssign },
+      (res?: { ok?: boolean; error?: string }) => {
+        if (res && res.ok === false) {
+          pushToast({
+            type: 'error',
+            title: 'Breakout Error',
+            message: res.error || 'Unable to configure breakout rooms.',
+          });
+        }
+      }
+    );
+  };
+
+  const handleToggleBreakoutRooms = (open: boolean) => {
+    socket?.emit(
+      'room:breakout-toggle',
+      { roomId: normalizedRoomId, open },
+      (res?: { ok?: boolean; error?: string }) => {
+        if (res && res.ok === false) {
+          pushToast({
+            type: 'error',
+            title: 'Breakout Error',
+            message: res.error || 'Unable to update breakout session status.',
+          });
+        }
+      }
+    );
+  };
+
+  const handleMoveBreakoutParticipant = (
+    targetUserId: string,
+    targetBreakoutId: string | null
+  ) => {
+    socket?.emit(
+      'room:breakout-move',
+      {
+        roomId: normalizedRoomId,
+        targetUserId,
+        breakoutRoomId: targetBreakoutId,
+      },
+      (res?: { ok?: boolean; error?: string }) => {
+        if (res && res.ok === false) {
+          pushToast({
+            type: 'error',
+            title: 'Move Failed',
+            message: res.error || 'Unable to move participant.',
+          });
+        }
+      }
+    );
+  };
+
+  const handleBroadcastBreakout = (message: string) => {
+    socket?.emit(
+      'room:breakout-broadcast',
+      { roomId: normalizedRoomId, message },
+      (res?: { ok?: boolean; error?: string }) => {
+        if (res && res.ok === false) {
+          pushToast({
+            type: 'error',
+            title: 'Broadcast Failed',
+            message: res.error || 'Unable to broadcast message.',
+          });
+        }
+      }
+    );
   };
 
   const handleTogglePictureInPicture = async () => {
@@ -1566,6 +1840,37 @@ export const MeetingRoomPage: React.FC = () => {
     void updatePreferences({ roomTheme: nextTheme });
   };
 
+  const currentAvatar = normalizeUserAvatarConfig(preferences.avatar);
+  const currentStatusBadge = normalizeParticipantStatus(preferences.statusBadge);
+
+  const handleChangeAvatar = (nextAvatar: UserAvatarConfig) => {
+    const normalized = normalizeUserAvatarConfig(nextAvatar);
+    void updatePreferences({ avatar: normalized });
+    if (stage === 'active' && socket) {
+      setParticipants((prev) =>
+        prev.map((p) => (p.userId === userId ? { ...p, avatar: normalized } : p))
+      );
+      socket.emit('room:profile-update', {
+        roomId: normalizedRoomId,
+        avatar: normalized,
+      });
+    }
+  };
+
+  const handleChangeStatusBadge = (nextStatus: ParticipantStatusBadge) => {
+    const normalized = normalizeParticipantStatus(nextStatus);
+    void updatePreferences({ statusBadge: normalized });
+    if (stage === 'active' && socket) {
+      setParticipants((prev) =>
+        prev.map((p) => (p.userId === userId ? { ...p, statusBadge: normalized } : p))
+      );
+      socket.emit('room:profile-update', {
+        roomId: normalizedRoomId,
+        statusBadge: normalized,
+      });
+    }
+  };
+
   const renderRoomBackdrop = () => (
     <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
       <div
@@ -1690,6 +1995,8 @@ export const MeetingRoomPage: React.FC = () => {
                 stream={background.effectiveStream}
                 audioLevelStream={noiseSuppression.effectiveStream}
                 name={preferences.displayName}
+                avatar={currentAvatar}
+                statusBadge={currentStatusBadge}
                 isLocal
                 muted
                 audioEnabled={media.mediaState.audioEnabled}
@@ -1775,6 +2082,15 @@ export const MeetingRoomPage: React.FC = () => {
                   >
                     <Layers className="h-3.5 w-3.5" />
                     <span>Effects</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAvatarOpen(true)}
+                    aria-label="Customize avatar and status badge"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#12182B] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-[#19213A] transition-colors whitespace-nowrap"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-cyan-300" />
+                    <span>Avatar</span>
                   </button>
                   <button
                     type="button"
@@ -1927,13 +2243,26 @@ export const MeetingRoomPage: React.FC = () => {
           onChangeTheme={handleChangeRoomTheme}
           onClose={() => setThemeOpen(false)}
         />
+
+        <AvatarCustomizerPanel
+          open={avatarOpen}
+          displayName={preferences.displayName}
+          avatar={currentAvatar}
+          statusBadge={currentStatusBadge}
+          onChangeAvatar={handleChangeAvatar}
+          onChangeStatusBadge={handleChangeStatusBadge}
+          onClose={() => setAvatarOpen(false)}
+        />
       </div>
     );
   }
 
   // Active Full-Screen Meeting Room
-  const remoteParticipants = participants.filter((p) => p.userId !== userId);
-  const totalTiles = 1 + remoteParticipants.length;
+  const remoteParticipants = visibleRemoteParticipants;
+  const currentBreakoutRoom = breakoutOpen
+    ? breakoutRooms.find((r) => r.id === localBreakoutRoomId) || null
+    : null;
+  const totalTiles = allVisibleTileIds.length;
   const gridColsClass =
     totalTiles === 1
       ? 'grid-cols-1 max-w-4xl mx-auto'
@@ -1993,6 +2322,35 @@ export const MeetingRoomPage: React.FC = () => {
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={() => setBreakoutsModalOpen(true)}
+            aria-label="Breakout rooms"
+            title="Breakout Rooms"
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              breakoutOpen
+                ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+                : 'border-white/10 bg-[#12182B] text-slate-200 hover:bg-[#19213A]'
+            }`}
+          >
+            <Split className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Breakouts</span>
+            {breakoutOpen && (
+              <span className="h-1.5 w-1.5 rounded-full bg-cyan-300" aria-hidden="true" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setAvatarOpen(true)}
+            aria-label="Customize avatar and status badge"
+            title="Avatar & Status Badge"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#12182B] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#19213A] transition-colors whitespace-nowrap"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-cyan-300" />
+            <span className="hidden lg:inline">Avatar</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setThemeOpen(true)}
             aria-label="Room theme customizer"
             title="Room Theme Customizer (G)"
@@ -2027,6 +2385,24 @@ export const MeetingRoomPage: React.FC = () => {
               </>
             )}
           </button>
+
+          {layoutMode === 'spotlight' && (
+            <button
+              type="button"
+              onClick={() => setAutoSpotlight((prev) => !prev)}
+              aria-label="Toggle auto-spotlight on active speaker"
+              aria-pressed={autoSpotlight}
+              title="Automatically spotlight active speaker"
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                autoSpotlight
+                  ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+                  : 'border-white/10 bg-[#12182B] text-slate-300 hover:bg-[#19213A]'
+              }`}
+            >
+              <Radio className="h-3.5 w-3.5" />
+              <span className="hidden xl:inline">Auto-Follow</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -2086,6 +2462,74 @@ export const MeetingRoomPage: React.FC = () => {
         </div>
       </header>
 
+      {breakoutOpen && (
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-cyan-400/20 bg-cyan-500/10 px-4 py-2 text-xs">
+          <div className="flex items-center gap-2 text-cyan-100">
+            <Split className="h-3.5 w-3.5 text-cyan-300" />
+            <span className="font-medium">
+              {currentBreakoutRoom
+                ? `Breakout Room: ${currentBreakoutRoom.name}`
+                : 'Main Stage · Breakout sessions in progress'}
+            </span>
+            <span className="font-mono text-[11px] text-cyan-300/90 tabular-nums">
+              ({totalTiles} in view)
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setBreakoutsModalOpen(true)}
+              className="rounded-lg border border-cyan-400/35 bg-[#0D1221]/80 px-2.5 py-1 text-[11px] font-medium text-cyan-100 hover:bg-[#12182B] transition-colors whitespace-nowrap"
+            >
+              {hostId === userId ? 'Manage Breakouts' : 'View Rooms'}
+            </button>
+            {hostId === userId ? (
+              <button
+                type="button"
+                onClick={() => handleToggleBreakoutRooms(false)}
+                className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-rose-500 transition-colors whitespace-nowrap"
+              >
+                Recall All
+              </button>
+            ) : (
+              currentBreakoutRoom && (
+                <button
+                  type="button"
+                  onClick={() => handleMoveBreakoutParticipant(userId, null)}
+                  className="rounded-lg border border-white/15 bg-[#0D1221]/80 px-2.5 py-1 text-[11px] font-medium text-slate-100 hover:bg-[#19213A] transition-colors whitespace-nowrap"
+                >
+                  Return to Main Stage
+                </button>
+              )
+            )}
+          </div>
+        </div>
+      )}
+
+      {breakoutBroadcast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="relative z-10 flex items-center justify-between gap-3 border-b border-amber-400/30 bg-amber-500/15 px-4 py-2 text-xs text-amber-100"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <Megaphone className="h-4 w-4 shrink-0 text-amber-300" />
+            <span className="font-semibold text-amber-200 whitespace-nowrap">
+              Host Broadcast ({breakoutBroadcast.senderName}):
+            </span>
+            <span className="truncate">{breakoutBroadcast.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBreakoutBroadcast(null)}
+            aria-label="Dismiss host broadcast"
+            className="shrink-0 rounded-md px-2 py-0.5 text-[11px] font-medium text-amber-200 hover:bg-amber-400/20"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {/* Main Content Area: Video Grid + Reactions Overlay + Optional Side Panel */}
       <div className="relative z-10 flex min-h-0 flex-1 overflow-hidden">
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -2100,10 +2544,14 @@ export const MeetingRoomPage: React.FC = () => {
                       stream={localDisplayStream}
                       audioLevelStream={noiseSuppression.effectiveStream}
                       name={preferences.displayName}
+                      avatar={currentAvatar}
+                      statusBadge={currentStatusBadge}
                       isLocal
                       muted
                       isHost={hostId === userId}
                       handRaised={localHandRaised}
+                      activeSpeaker={activeSpeakerId === userId}
+                      onAudioActivity={(lvl, spk) => reportAudioActivity(userId, lvl, spk)}
                       pinned={pinnedUserId === userId}
                       onTogglePin={() => handleTogglePin(userId)}
                       audioEnabled={media.mediaState.audioEnabled}
@@ -2121,8 +2569,12 @@ export const MeetingRoomPage: React.FC = () => {
                     key={peer.userId}
                     stream={remoteStreams[peer.userId] || null}
                     name={peer.displayName}
+                    avatar={peer.avatar}
+                    statusBadge={peer.statusBadge}
                     isHost={peer.isHost}
                     handRaised={Boolean(peer.handRaised)}
+                    activeSpeaker={activeSpeakerId === peer.userId}
+                    onAudioActivity={(lvl, spk) => reportAudioActivity(peer.userId, lvl, spk)}
                     pinned={pinnedUserId === peer.userId}
                     onTogglePin={() => handleTogglePin(peer.userId)}
                     audioEnabled={peer.mediaState.audioEnabled}
@@ -2135,7 +2587,7 @@ export const MeetingRoomPage: React.FC = () => {
                 );
               };
 
-              const allTileIds = [userId, ...remoteParticipants.map((p) => p.userId)];
+              const allTileIds = allVisibleTileIds;
 
               if (whiteboardOpen) {
                 return (
@@ -2175,9 +2627,14 @@ export const MeetingRoomPage: React.FC = () => {
                 const autoScreenSharer = remoteParticipants.find(
                   (p) => p.mediaState.screenSharing
                 )?.userId;
+                const activeAutoSpeaker =
+                  autoSpotlight && activeSpeakerId && allTileIds.includes(activeSpeakerId)
+                    ? activeSpeakerId
+                    : null;
                 const spotlightId =
                   (pinnedUserId && allTileIds.includes(pinnedUserId) && pinnedUserId) ||
                   autoScreenSharer ||
+                  activeAutoSpeaker ||
                   remoteParticipants[0]?.userId ||
                   userId;
                 const filmstripIds = allTileIds.filter((id) => id !== spotlightId);
@@ -2786,6 +3243,28 @@ export const MeetingRoomPage: React.FC = () => {
         theme={roomTheme}
         onChangeTheme={handleChangeRoomTheme}
         onClose={() => setThemeOpen(false)}
+      />
+      <AvatarCustomizerPanel
+        open={avatarOpen}
+        displayName={preferences.displayName}
+        avatar={currentAvatar}
+        statusBadge={currentStatusBadge}
+        onChangeAvatar={handleChangeAvatar}
+        onChangeStatusBadge={handleChangeStatusBadge}
+        onClose={() => setAvatarOpen(false)}
+      />
+      <RoomBreakoutsPanel
+        open={breakoutsModalOpen}
+        isHost={hostId === userId}
+        currentUserId={userId}
+        breakoutOpen={breakoutOpen}
+        breakoutRooms={breakoutRooms}
+        participants={participants}
+        onConfigureRooms={handleConfigureBreakoutRooms}
+        onToggleBreakouts={handleToggleBreakoutRooms}
+        onMoveParticipant={handleMoveBreakoutParticipant}
+        onBroadcast={handleBroadcastBreakout}
+        onClose={() => setBreakoutsModalOpen(false)}
       />
     </div>
   );

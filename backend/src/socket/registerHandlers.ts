@@ -6,6 +6,10 @@ import {
   callTranscriptSchema,
   chatSendSchema,
   presenceSubscribeSchema,
+  roomBreakoutBroadcastSchema,
+  roomBreakoutConfigureSchema,
+  roomBreakoutMoveSchema,
+  roomBreakoutToggleSchema,
   roomHandSchema,
   roomHostActionSchema,
   roomIdParamSchema,
@@ -16,6 +20,7 @@ import {
   roomPollCloseSchema,
   roomPollCreateSchema,
   roomPollVoteSchema,
+  roomProfileUpdateSchema,
   roomReactionSchema,
   roomTranscriptSchema,
   roomWhiteboardAddSchema,
@@ -201,7 +206,7 @@ export function registerSocketHandlers(io: Server): void {
         return;
       }
 
-      const { targetUserId } = parsed.data;
+      const { targetUserId, avatar, statusBadge } = parsed.data;
       if (!userSockets.has(targetUserId)) {
         ack?.({ ok: false, code: 'offline', error: 'Recipient is currently offline or unreachable.' });
         return;
@@ -210,6 +215,8 @@ export function registerSocketHandlers(io: Server): void {
       const result = callService.initiateCall({
         callerId: userId,
         callerName: displayName,
+        callerAvatar: avatar,
+        callerStatusBadge: statusBadge,
         calleeId: targetUserId,
         calleeName: targetUserId,
         onTimeout: (record) => {
@@ -236,6 +243,8 @@ export function registerSocketHandlers(io: Server): void {
         callId: result.record.callId,
         fromUserId: userId,
         fromName: displayName,
+        fromAvatar: avatar,
+        fromStatusBadge: statusBadge,
         createdAt: result.record.createdAt,
       });
       notifyPresenceWatchers(userId);
@@ -266,6 +275,8 @@ export function registerSocketHandlers(io: Server): void {
         callId: result.record.callId,
         byUserId: userId,
         byName: displayName,
+        byAvatar: parsed.data.avatar,
+        byStatusBadge: parsed.data.statusBadge,
       });
       notifyPresenceWatchers(result.record.callerId);
       notifyPresenceWatchers(result.record.calleeId);
@@ -404,6 +415,8 @@ export function registerSocketHandlers(io: Server): void {
         displayName,
         passcode: parsed.data.passcode,
         mediaState: parsed.data.mediaState,
+        avatar: parsed.data.avatar,
+        statusBadge: parsed.data.statusBadge,
       });
 
       if (result.status === 'error') {
@@ -446,6 +459,8 @@ export function registerSocketHandlers(io: Server): void {
         polls: room.polls,
         transcript: room.transcript,
         whiteboard: room.whiteboard,
+        breakoutOpen: room.breakoutOpen,
+        breakoutRooms: room.breakoutRooms,
       });
     });
 
@@ -477,6 +492,8 @@ export function registerSocketHandlers(io: Server): void {
         polls: room.polls,
         transcript: room.transcript,
         whiteboard: room.whiteboard,
+        breakoutOpen: room.breakoutOpen,
+        breakoutRooms: room.breakoutRooms,
       });
 
       socket.to(`room:${room.id}`).emit('room:participant-joined', {
@@ -575,6 +592,35 @@ export function registerSocketHandlers(io: Server): void {
         userId,
         mediaState: updated.mediaState,
       });
+    });
+
+    socket.on('room:profile-update', (payload, ack?: (res: unknown) => void) => {
+      if (!checkRateLimit(socket)) {
+        ack?.({ ok: false, error: 'Rate limit exceeded.' });
+        return;
+      }
+      const parsed = roomProfileUpdateSchema.safeParse(payload);
+      if (!parsed.success) {
+        ack?.({ ok: false, error: 'Invalid avatar or status badge update.' });
+        return;
+      }
+
+      const updated = roomService.updateParticipantProfile(parsed.data.roomId, userId, {
+        avatar: parsed.data.avatar,
+        statusBadge: parsed.data.statusBadge,
+      });
+      if (!updated) {
+        ack?.({ ok: false, error: 'You must be an active participant in this room.' });
+        return;
+      }
+
+      io.to(`room:${parsed.data.roomId}`).emit('room:participant-profile', {
+        roomId: parsed.data.roomId,
+        userId,
+        avatar: updated.avatar,
+        statusBadge: updated.statusBadge,
+      });
+      ack?.({ ok: true, avatar: updated.avatar, statusBadge: updated.statusBadge });
     });
 
     socket.on('room:hand', (payload) => {
@@ -725,7 +771,18 @@ export function registerSocketHandlers(io: Server): void {
         return;
       }
 
-      io.to(`room:${parsed.data.roomId}`).emit('chat:message', message);
+      const room = roomService.getRoom(parsed.data.roomId);
+      if (room?.breakoutOpen) {
+        const sender = room.participants.get(userId);
+        const senderScope = sender?.breakoutRoomId || null;
+        for (const peer of room.participants.values()) {
+          if ((peer.breakoutRoomId || null) === senderScope) {
+            emitToUser(peer.userId, 'chat:message', message);
+          }
+        }
+      } else {
+        io.to(`room:${parsed.data.roomId}`).emit('chat:message', message);
+      }
       ack?.({ ok: true, message });
     });
 
@@ -903,6 +960,133 @@ export function registerSocketHandlers(io: Server): void {
 
       io.to(`room:${parsed.data.roomId}`).emit('room:whiteboard-cleared', cleared);
       ack?.({ ok: true, ...cleared });
+    });
+
+    // Breakout Rooms
+    socket.on('room:breakout-configure', (payload, ack?: (res: unknown) => void) => {
+      if (!checkRateLimit(socket)) {
+        ack?.({ ok: false, error: 'Rate limit exceeded.' });
+        return;
+      }
+      const parsed = roomBreakoutConfigureSchema.safeParse(payload);
+      if (!parsed.success) {
+        ack?.({ ok: false, error: 'Invalid breakout rooms configuration.' });
+        return;
+      }
+
+      const room = roomService.configureBreakoutRooms(parsed.data.roomId, userId, {
+        rooms: parsed.data.rooms,
+        autoAssign: parsed.data.autoAssign,
+      });
+      if (!room) {
+        ack?.({ ok: false, error: 'Only the host can configure breakout rooms.' });
+        return;
+      }
+
+      const statePayload = {
+        roomId: room.id,
+        open: room.breakoutOpen,
+        rooms: room.breakoutRooms,
+        participants: roomService.serializeParticipants(room),
+      };
+      io.to(`room:${room.id}`).emit('room:breakout-state', statePayload);
+      ack?.({ ok: true, ...statePayload });
+    });
+
+    socket.on('room:breakout-toggle', (payload, ack?: (res: unknown) => void) => {
+      if (!checkRateLimit(socket)) {
+        ack?.({ ok: false, error: 'Rate limit exceeded.' });
+        return;
+      }
+      const parsed = roomBreakoutToggleSchema.safeParse(payload);
+      if (!parsed.success) {
+        ack?.({ ok: false, error: 'Invalid breakout toggle request.' });
+        return;
+      }
+
+      const room = roomService.setBreakoutOpen(parsed.data.roomId, userId, parsed.data.open);
+      if (!room) {
+        ack?.({ ok: false, error: 'Only the host can open or close breakout rooms.' });
+        return;
+      }
+
+      const statePayload = {
+        roomId: room.id,
+        open: room.breakoutOpen,
+        rooms: room.breakoutRooms,
+        participants: roomService.serializeParticipants(room),
+      };
+      io.to(`room:${room.id}`).emit('room:breakout-state', statePayload);
+      ack?.({ ok: true, ...statePayload });
+    });
+
+    socket.on('room:breakout-move', (payload, ack?: (res: unknown) => void) => {
+      if (!checkRateLimit(socket)) {
+        ack?.({ ok: false, error: 'Rate limit exceeded.' });
+        return;
+      }
+      const parsed = roomBreakoutMoveSchema.safeParse(payload);
+      if (!parsed.success) {
+        ack?.({ ok: false, error: 'Invalid participant move request.' });
+        return;
+      }
+
+      const room = roomService.moveParticipantBreakout(
+        parsed.data.roomId,
+        userId,
+        parsed.data.targetUserId,
+        parsed.data.breakoutRoomId
+      );
+      if (!room) {
+        ack?.({ ok: false, error: 'Unable to move participant.' });
+        return;
+      }
+
+      const statePayload = {
+        roomId: room.id,
+        open: room.breakoutOpen,
+        rooms: room.breakoutRooms,
+        participants: roomService.serializeParticipants(room),
+      };
+      io.to(`room:${room.id}`).emit('room:breakout-state', statePayload);
+      ack?.({ ok: true, ...statePayload });
+    });
+
+    socket.on('room:breakout-broadcast', (payload, ack?: (res: unknown) => void) => {
+      if (!checkRateLimit(socket)) {
+        ack?.({ ok: false, error: 'Rate limit exceeded.' });
+        return;
+      }
+      const parsed = roomBreakoutBroadcastSchema.safeParse(payload);
+      if (!parsed.success) {
+        ack?.({ ok: false, error: 'Broadcast message must be 1 to 300 characters.' });
+        return;
+      }
+
+      const room = roomService.getRoom(parsed.data.roomId);
+      if (!room || room.hostId !== userId) {
+        ack?.({ ok: false, error: 'Only the host can broadcast to breakout rooms.' });
+        return;
+      }
+
+      const cleanMessage = parsed.data.message
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+        .trim()
+        .slice(0, 300);
+      if (!cleanMessage) {
+        ack?.({ ok: false, error: 'Broadcast message cannot be empty.' });
+        return;
+      }
+
+      const broadcastPayload = {
+        id: crypto.randomUUID(),
+        roomId: room.id,
+        senderName: displayName,
+        message: cleanMessage,
+        timestamp: Date.now(),
+      };
+      io.to(`room:${room.id}`).emit('room:breakout-broadcast', broadcastPayload);
+      ack?.({ ok: true, broadcast: broadcastPayload });
     });
 
     // Live Speech-to-Text Transcript Relay (Rooms & 1:1 Calls)

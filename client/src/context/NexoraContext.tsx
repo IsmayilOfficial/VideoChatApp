@@ -25,12 +25,17 @@ import {
 } from '../services/storage';
 import { playSoundCue, startRingingLoop } from '../utils/soundCues';
 import {
+  normalizeParticipantStatus,
+  normalizeUserAvatarConfig,
+} from '../constants/avatars';
+import {
   CallHistoryEntry,
   ConnectionQualityMetrics,
   ContactEntry,
   DirectCallPhase,
   IceConfiguration,
   IncomingCallPayload,
+  ParticipantStatusBadge,
   PresenceInfo,
   PresenceStatus,
   RoomSummary,
@@ -39,6 +44,7 @@ import {
   ScheduledMeeting,
   SocketConnectionStatus,
   ToastItem,
+  UserAvatarConfig,
   UserPreferences,
   WhiteboardElement,
 } from '../types/nexora';
@@ -51,6 +57,8 @@ interface ActiveDirectPeer {
   callId: string;
   peerUserId: string;
   peerName: string;
+  peerAvatar?: UserAvatarConfig;
+  peerStatusBadge?: ParticipantStatusBadge;
   direction: 'outgoing' | 'incoming';
   startedAt: number;
 }
@@ -595,13 +603,23 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
         socket.on(
           'call:accepted',
-          async (payload: { callId: string; byUserId: string; byName: string }) => {
+          async (payload: {
+            callId: string;
+            byUserId: string;
+            byName: string;
+            byAvatar?: UserAvatarConfig;
+            byStatusBadge?: ParticipantStatusBadge;
+          }) => {
             const active = activeDirectPeerRef.current;
             if (!active || active.callId !== payload.callId) return;
 
             setActiveDirectPeer({
               ...active,
               peerName: payload.byName || active.peerName,
+              peerAvatar: payload.byAvatar ? normalizeUserAvatarConfig(payload.byAvatar) : active.peerAvatar,
+              peerStatusBadge: payload.byStatusBadge
+                ? normalizeParticipantStatus(payload.byStatusBadge)
+                : active.peerStatusBadge,
               startedAt: Date.now(),
             });
             setDirectCallPhase('connecting');
@@ -869,7 +887,11 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       socketRef.current.emit(
         'call:initiate',
-        { targetUserId: normalized },
+        {
+          targetUserId: normalized,
+          avatar: normalizeUserAvatarConfig(preferences.avatar),
+          statusBadge: normalizeParticipantStatus(preferences.statusBadge),
+        },
         (res: { ok: boolean; callId?: string; error?: string }) => {
           if (!res?.ok || !res.callId) {
             directMedia.stopAllMedia();
@@ -892,7 +914,7 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       );
     },
-    [contacts, directMedia, pushToast, socketStatus]
+    [contacts, directMedia, preferences.avatar, preferences.statusBadge, pushToast, socketStatus]
   );
 
   const acceptDirectCall = useCallback(async () => {
@@ -904,6 +926,12 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       callId: incoming.callId,
       peerUserId: incoming.fromUserId,
       peerName: incoming.fromName,
+      peerAvatar: incoming.fromAvatar
+        ? normalizeUserAvatarConfig(incoming.fromAvatar)
+        : undefined,
+      peerStatusBadge: incoming.fromStatusBadge
+        ? normalizeParticipantStatus(incoming.fromStatusBadge)
+        : undefined,
       direction: 'incoming',
       startedAt: Date.now(),
     });
@@ -920,7 +948,11 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     socketRef.current.emit(
       'call:accept',
-      { callId: incoming.callId },
+      {
+        callId: incoming.callId,
+        avatar: normalizeUserAvatarConfig(preferences.avatar),
+        statusBadge: normalizeParticipantStatus(preferences.statusBadge),
+      },
       (res: { ok: boolean; error?: string }) => {
         if (!res?.ok) {
           pushToast({
@@ -932,7 +964,14 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         }
       }
     );
-  }, [cleanupDirectCall, directMedia, pushToast, setupPeerEngine]);
+  }, [
+    cleanupDirectCall,
+    directMedia,
+    preferences.avatar,
+    preferences.statusBadge,
+    pushToast,
+    setupPeerEngine,
+  ]);
 
   const rejectDirectCall = useCallback(() => {
     const incoming = incomingCallRef.current;

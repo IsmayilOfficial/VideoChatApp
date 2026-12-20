@@ -42,6 +42,64 @@
   }
 }
 
+@keyframes nexora-halo-pulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.09);
+    opacity: 0.85;
+  }
+}
+
+@keyframes nexora-sonic-wave {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.8;
+  }
+  100% {
+    transform: scale(1.26);
+    opacity: 0;
+  }
+}
+
+@keyframes nexora-orbital-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes nexora-status-bar {
+  0%, 100% {
+    transform: scaleY(0.45);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.animate-nexora-halo {
+  animation: nexora-halo-pulse 2.8s ease-in-out infinite;
+}
+
+.animate-nexora-sonic {
+  animation: nexora-sonic-wave 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.animate-nexora-orbital {
+  animation: nexora-orbital-spin 8s linear infinite;
+}
+
+.animate-nexora-bar {
+  animation: nexora-status-bar 1.1s ease-in-out infinite;
+}
+
 /* Refined dark scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

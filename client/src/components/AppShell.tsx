@@ -11,9 +11,9 @@ import {
 } from 'lucide-react';
 import { useNexora } from '../context/NexoraContext';
 import { createMeetingRoom } from '../services/api';
-import { getInitials } from '../utils/formatters';
 import { CreateRoomModal } from './CreateRoomModal';
 import { NexoraLogo } from './NexoraLogo';
+import { UserAvatar } from './UserAvatar';
 
 const navItems = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
@@ -107,9 +107,14 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
             to="/settings"
             className="flex items-center gap-3 rounded-xl p-2 hover:bg-white/[0.04] transition-colors"
           >
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-indigo-400/30 bg-indigo-500/15 font-display text-xs font-semibold text-indigo-200">
-              {getInitials(preferences.displayName)}
-            </div>
+            <UserAvatar
+              name={preferences.displayName}
+              avatar={preferences.avatar}
+              statusBadge={preferences.statusBadge}
+              size="sm"
+              showStatusDot
+              animatedRing={false}
+            />
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium text-slate-100">
                 {preferences.displayName}

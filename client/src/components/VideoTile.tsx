@@ -9,14 +9,18 @@ import {
   PinOff,
   VideoOff,
 } from 'lucide-react';
+import { resolveAvatarGradient } from '../constants/avatars';
 import { useAudioLevel } from '../hooks/useAudioLevel';
-import { getInitials } from '../utils/formatters';
+import { ParticipantStatusBadge, UserAvatarConfig } from '../types/nexora';
 import { AudioLevelIndicator } from './AudioLevelIndicator';
+import { AnimatedStatusBadge, UserAvatar } from './UserAvatar';
 
 interface VideoTileProps {
   stream: MediaStream | null;
   audioLevelStream?: MediaStream | null;
   name: string;
+  avatar?: UserAvatarConfig | null;
+  statusBadge?: ParticipantStatusBadge;
   isLocal?: boolean;
   muted?: boolean;
   audioEnabled?: boolean;
@@ -24,6 +28,8 @@ interface VideoTileProps {
   screenSharing?: boolean;
   isHost?: boolean;
   handRaised?: boolean;
+  activeSpeaker?: boolean;
+  onAudioActivity?: (level: number, isSpeaking: boolean) => void;
   pinned?: boolean;
   onTogglePin?: () => void;
   audioOutputId?: string;
@@ -35,6 +41,8 @@ export const VideoTile: React.FC<VideoTileProps> = ({
   stream,
   audioLevelStream,
   name,
+  avatar,
+  statusBadge = 'active',
   isLocal = false,
   muted = false,
   audioEnabled = true,
@@ -42,6 +50,8 @@ export const VideoTile: React.FC<VideoTileProps> = ({
   screenSharing = false,
   isHost = false,
   handRaised = false,
+  activeSpeaker = false,
+  onAudioActivity,
   pinned = false,
   onTogglePin,
   audioOutputId,
@@ -53,6 +63,13 @@ export const VideoTile: React.FC<VideoTileProps> = ({
     audioLevelStream ?? stream,
     audioEnabled
   );
+
+  const onAudioActivityRef = useRef(onAudioActivity);
+  onAudioActivityRef.current = onAudioActivity;
+
+  useEffect(() => {
+    onAudioActivityRef.current?.(audioLevel, isSpeaking && audioEnabled);
+  }, [audioEnabled, audioLevel, isSpeaking]);
 
   const hasLiveVideoTrack =
     Boolean(stream) &&
@@ -93,22 +110,32 @@ export const VideoTile: React.FC<VideoTileProps> = ({
     }
   };
 
+  const isHighlightedSpeaker = (activeSpeaker || isSpeaking) && audioEnabled;
+  const avatarGradient = resolveAvatarGradient(avatar?.gradientId);
+
   return (
     <div
-      className={`group relative overflow-hidden rounded-2xl border bg-[#0B1020] transition-colors duration-150 ${
+      data-active-speaker={activeSpeaker && audioEnabled ? 'true' : undefined}
+      className={`group relative overflow-hidden rounded-2xl border bg-[#0B1020] transition-all duration-150 ${
         pinned
           ? 'border-indigo-400/75 ring-2 ring-indigo-500/20'
-          : isSpeaking && audioEnabled
-            ? 'border-cyan-400/75 ring-2 ring-cyan-400/25'
+          : isHighlightedSpeaker
+            ? 'border-cyan-400/90 ring-2 ring-cyan-400/35 shadow-[0_0_24px_rgba(34,211,238,0.18)]'
             : handRaised
               ? 'border-amber-400/65 ring-1 ring-amber-400/20'
               : 'border-white/10'
       } ${className}`}
     >
-      {/* Top overlays: raised hand indicator and pin control */}
-      {(handRaised || onTogglePin) && (
+      {/* Top overlays: raised hand / active speaker indicator and pin control */}
+      {(handRaised || (hasLiveVideoTrack && activeSpeaker && audioEnabled && !compact) || onTogglePin) && (
         <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between p-2.5">
-          <div>
+          <div className="flex items-center gap-1.5">
+            {hasLiveVideoTrack && activeSpeaker && audioEnabled && !compact && (
+              <span className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/45 bg-cyan-500/20 px-2 py-1 text-[11px] font-medium text-cyan-100 backdrop-blur-sm">
+                <span className="h-1.5 w-1.5 rounded-full bg-cyan-300 animate-pulse" />
+                <span>Speaking</span>
+              </span>
+            )}
             {handRaised && (
               <span
                 aria-label={`${name} raised hand`}
@@ -147,17 +174,34 @@ export const VideoTile: React.FC<VideoTileProps> = ({
       />
 
       {!hasLiveVideoTrack && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0C1224] p-4">
-          <div
-            className={`flex items-center justify-center rounded-full border border-indigo-400/30 bg-indigo-500/15 font-display font-semibold text-indigo-200 ${
-              compact ? 'h-14 w-14 text-lg' : 'h-20 w-20 text-2xl'
-            }`}
-          >
-            {getInitials(name)}
-          </div>
+        <div
+          className="absolute inset-0 flex flex-col items-center justify-center bg-[#0C1224] p-4"
+          style={{
+            backgroundImage: `radial-gradient(circle at 50% 42%, ${avatarGradient.glow}, transparent 68%)`,
+          }}
+        >
+          <UserAvatar
+            name={name}
+            avatar={avatar}
+            statusBadge={statusBadge}
+            size={compact ? 'md' : 'xl'}
+            speaking={isHighlightedSpeaker}
+            handRaised={handRaised}
+          />
+          <AnimatedStatusBadge
+            statusBadge={statusBadge}
+            audioEnabled={audioEnabled}
+            videoEnabled={videoEnabled}
+            handRaised={handRaised}
+            isSpeaking={isSpeaking}
+            activeSpeaker={activeSpeaker}
+            screenSharing={screenSharing}
+            compact={compact}
+            className={compact ? 'mt-2' : 'mt-3'}
+          />
           {!compact && (
-            <div className="mt-3 flex items-center gap-1.5 text-xs text-slate-400">
-              <VideoOff className="h-3.5 w-3.5" />
+            <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-400">
+              <VideoOff className="h-3 w-3" />
               <span>Camera off</span>
             </div>
           )}
