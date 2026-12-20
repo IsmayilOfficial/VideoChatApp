@@ -54,6 +54,7 @@ import { ActiveCaptionLine, LiveCaptionsBar } from '../components/LiveCaptionsBa
 import { MeetingNotesPanel } from '../components/MeetingNotesPanel';
 import { MeetingAgendaSidebar } from '../components/MeetingAgendaSidebar';
 import { AiCopilotSidebar } from '../components/AiCopilotSidebar';
+import { FloatingPipTile } from '../components/FloatingPipTile';
 import { NexoraLogo } from '../components/NexoraLogo';
 import { PasskeySecurityBadge } from '../components/PasskeySecurityBadge';
 import {
@@ -224,6 +225,7 @@ export const MeetingRoomPage: React.FC = () => {
   const [agendaOpen, setAgendaOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [pipOpen, setPipOpen] = useState(false);
   const [reactionsOpen, setReactionsOpen] = useState(false);
   const [reactions, setReactions] = useState<FloatingReaction[]>([]);
   const [layoutMode, setLayoutMode] = useState<MeetingLayoutMode>('gallery');
@@ -2404,6 +2406,21 @@ export const MeetingRoomPage: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => setPipOpen((o) => !o)}
+            aria-label="Toggle picture-in-picture mini video tile"
+            title="Picture-in-Picture Mode"
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              pipOpen
+                ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-200'
+                : 'border-white/10 bg-[#12182B] text-slate-200 hover:bg-[#19213A]'
+            }`}
+          >
+            <PictureInPicture2 className="h-3.5 w-3.5 text-cyan-300" />
+            <span className="hidden lg:inline">PiP</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleToggleLayout}
             aria-label={
               layoutMode === 'gallery' ? 'Switch to spotlight layout' : 'Switch to gallery layout'
@@ -3314,6 +3331,17 @@ export const MeetingRoomPage: React.FC = () => {
         onMoveParticipant={handleMoveBreakoutParticipant}
         onBroadcast={handleBroadcastBreakout}
         onClose={() => setBreakoutsModalOpen(false)}
+      />
+      <FloatingPipTile
+        open={pipOpen}
+        onClose={() => setPipOpen(false)}
+        onRestore={() => setPipOpen(false)}
+        localStream={background.effectiveStream || media.localStream}
+        remoteStream={visibleRemoteParticipants[0] ? remoteStreams[visibleRemoteParticipants[0].userId] : null}
+        activeParticipant={visibleRemoteParticipants[0] || participants.find((p) => p.userId === userId) || null}
+        currentUserId={userId}
+        isAudioEnabled={media.mediaState.audioEnabled}
+        isVideoEnabled={media.mediaState.videoEnabled}
       />
     </div>
   );

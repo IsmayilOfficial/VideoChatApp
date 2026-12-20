@@ -3,8 +3,10 @@ import {
   Bell,
   Camera,
   Check,
+  Cloud,
   Database,
   Download,
+  KeyRound,
   Mic,
   RefreshCw,
   Shield,
@@ -13,6 +15,8 @@ import {
 } from 'lucide-react';
 import { AudioLevelIndicator } from '../components/AudioLevelIndicator';
 import { AvatarEditorContent } from '../components/AvatarEditorContent';
+import { CloudRecordingsModal } from '../components/CloudRecordingsModal';
+import { OAuthLoginModal } from '../components/OAuthLoginModal';
 import { PasskeySecurityBadge } from '../components/PasskeySecurityBadge';
 import { VideoTile } from '../components/VideoTile';
 import {
@@ -45,6 +49,8 @@ export const SettingsPage: React.FC = () => {
 
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
+  const [cloudRecordingsOpen, setCloudRecordingsOpen] = useState(false);
+  const [oauthModalOpen, setOauthModalOpen] = useState(false);
 
   const [displayName, setDisplayName] = useState(preferences.displayName);
   const [saving, setSaving] = useState(false);
@@ -497,6 +503,51 @@ export const SettingsPage: React.FC = () => {
           </p>
         )}
       </section>
+
+      {/* Cloud Recordings & Enterprise SSO */}
+      <section className="rounded-2xl border border-white/10 bg-[#0D1221] p-6 lg:col-span-12">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex items-center gap-2">
+              <Cloud className="h-4 w-4 text-cyan-400" />
+              <h2 className="font-display text-lg font-semibold text-slate-100">
+                Cloud Recordings &amp; Enterprise SSO
+              </h2>
+            </div>
+            <p className="mt-1 text-xs text-slate-400">
+              Access encrypted cloud meeting recordings, transcripts, AI summaries, and connect Google Workspace or GitHub Enterprise SSO.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setCloudRecordingsOpen(true)}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-cyan-400/40 bg-cyan-600/20 px-4 py-2 text-xs font-medium text-cyan-100 hover:bg-cyan-600/30 transition-colors whitespace-nowrap"
+            >
+              <Cloud className="h-4 w-4" />
+              <span>Cloud Recordings ({Object.keys(savedRecords).length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setOauthModalOpen(true)}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-indigo-400/40 bg-indigo-600/20 px-4 py-2 text-xs font-medium text-indigo-100 hover:bg-indigo-600/30 transition-colors whitespace-nowrap"
+            >
+              <KeyRound className="h-4 w-4" />
+              <span>Enterprise SSO Login</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <CloudRecordingsModal
+        open={cloudRecordingsOpen}
+        onClose={() => setCloudRecordingsOpen(false)}
+      />
+      <OAuthLoginModal
+        open={oauthModalOpen}
+        onClose={() => setOauthModalOpen(false)}
+      />
     </div>
   );
 };

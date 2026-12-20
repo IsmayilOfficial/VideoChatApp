@@ -5,6 +5,7 @@ import {
   Download,
   Minus,
   MousePointer2,
+  Network,
   Pen,
   Square,
   StickyNote,
@@ -424,6 +425,114 @@ export const WhiteboardStage: React.FC<WhiteboardStageProps> = ({
     onDeleteElement(myLastElement.id);
   };
 
+  const handleCreateMindMapTemplate = () => {
+    const rootId = makeElementId('sticky');
+    const b1Id = makeElementId('sticky');
+    const b2Id = makeElementId('sticky');
+    const l1Id = makeElementId('line');
+    const l2Id = makeElementId('line');
+
+    const rootX = 490;
+    const rootY = 280;
+    const width = 220;
+    const height = 140;
+
+    onAddElement({
+      id: rootId,
+      kind: 'sticky',
+      x: rootX,
+      y: rootY,
+      width,
+      height,
+      text: 'Central Goal / Topic',
+      color: '#BAE6FD',
+    });
+
+    const b1X = rootX - 300;
+    const b1Y = rootY - 70;
+    onAddElement({
+      id: b1Id,
+      kind: 'sticky',
+      x: b1X,
+      y: b1Y,
+      width: 200,
+      height: 120,
+      text: 'Initiatives & Milestones',
+      color: '#BBF7D0',
+    });
+    onAddElement({
+      id: l1Id,
+      kind: 'line',
+      x: rootX,
+      y: rootY + height / 2,
+      width: b1X + 200 - rootX,
+      height: b1Y + 60 - (rootY + height / 2),
+      color: '#34D399',
+      strokeWidth: 3,
+    });
+
+    const b2X = rootX + 320;
+    const b2Y = rootY + 60;
+    onAddElement({
+      id: b2Id,
+      kind: 'sticky',
+      x: b2X,
+      y: b2Y,
+      width: 200,
+      height: 120,
+      text: 'Action Items & Deliverables',
+      color: '#FEF08A',
+    });
+    onAddElement({
+      id: l2Id,
+      kind: 'line',
+      x: rootX + width,
+      y: rootY + height / 2,
+      width: b2X - (rootX + width),
+      height: b2Y + 60 - (rootY + height / 2),
+      color: '#FBBF24',
+      strokeWidth: 3,
+    });
+
+    setSelectedId(rootId);
+    onNotify?.('Mind Map Created', 'Generated central topic and connected branch stickies.', 'success');
+  };
+
+  const handleBranchSticky = (parentSticky: WhiteboardElement) => {
+    if (parentSticky.kind !== 'sticky') return;
+    const childId = makeElementId('sticky');
+    const lineId = makeElementId('line');
+
+    const childX = clamp(parentSticky.x + parentSticky.width + 60, 20, WHITEBOARD_WIDTH - 220);
+    const childY = clamp(parentSticky.y + (Math.random() * 80 - 40), 20, WHITEBOARD_HEIGHT - 160);
+
+    onAddElement({
+      id: childId,
+      kind: 'sticky',
+      x: childX,
+      y: childY,
+      width: 200,
+      height: 120,
+      text: 'Sub-topic / Idea',
+      color: stickyColor,
+    });
+
+    onAddElement({
+      id: lineId,
+      kind: 'line',
+      x: parentSticky.x + parentSticky.width,
+      y: parentSticky.y + parentSticky.height / 2,
+      width: childX - (parentSticky.x + parentSticky.width),
+      height: childY + 60 - (parentSticky.y + parentSticky.height / 2),
+      color: inkColor || '#38BDF8',
+      strokeWidth: 3,
+    });
+
+    setSelectedId(childId);
+    setEditingStickyId(childId);
+    setStickyDraftTexts((prev) => ({ ...prev, [childId]: 'Sub-topic / Idea' }));
+  };
+
   const handleExportPng = async () => {
     setExportingPng(true);
     try {
@@ -581,6 +690,30 @@ export const WhiteboardStage: React.FC<WhiteboardStageProps> = ({
           <span className="px-1.5 font-mono text-[11px] text-slate-400 tabular-nums whitespace-nowrap">
             {elements.length} {elements.length === 1 ? 'item' : 'items'}
           </span>
+
+          <button
+            type="button"
+            onClick={handleCreateMindMapTemplate}
+            aria-label="Generate Mind Map Template"
+            title="Create central topic with connected branches"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-600/20 px-2.5 text-xs font-medium text-cyan-100 hover:bg-cyan-600/30 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Network className="h-3.5 w-3.5 text-cyan-300" />
+            <span className="hidden md:inline">Mind Map</span>
+          </button>
+
+          {selectedElement?.kind === 'sticky' && (
+            <button
+              type="button"
+              onClick={() => handleBranchSticky(selectedElement)}
+              aria-label="Add connected branch sticky note"
+              title="Add connected branch node to selected sticky note"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-indigo-400/40 bg-indigo-600/20 px-2.5 text-xs font-medium text-indigo-100 hover:bg-indigo-600/30 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Network className="h-3.5 w-3.5 text-indigo-300" />
+              <span>+ Branch</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -885,6 +1018,18 @@ export const WhiteboardStage: React.FC<WhiteboardStageProps> = ({
                       <div className="flex items-center justify-between gap-1 border-b border-slate-900/10 pb-1 text-[11px] font-semibold text-slate-800/75">
                         <span className="truncate">{el.authorName || currentUserName}</span>
                         <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onPointerDown={(ev) => ev.stopPropagation()}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              handleBranchSticky(el);
+                            }}
+                            title="Add connected branch node"
+                            className="rounded px-1.5 py-0.5 text-[10px] font-semibold text-indigo-950 bg-indigo-500/20 hover:bg-indigo-500/30 transition-colors"
+                          >
+                            + Branch
+                          </button>
                           <button
                             type="button"
                             onPointerDown={(ev) => ev.stopPropagation()}

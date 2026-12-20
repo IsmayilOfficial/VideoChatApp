@@ -45,17 +45,15 @@ export const PasskeySecurityBadge: React.FC<{ compact?: boolean }> = ({ compact 
   };
 
   const handleToggleE2EE = () => {
-    setE2eeActive((prev) => {
-      const next = !prev;
-      localStorage.setItem('nexora.e2ee.active', String(next));
-      pushToast({
-        type: next ? 'success' : 'warning',
-        title: next ? 'End-to-End Encryption Enabled' : 'Encryption Standard Mode',
-        message: next
-          ? 'AES-GCM 256-bit media stream encryption active.'
-          : 'Standard WebRTC transport encryption active.',
-      });
-      return next;
+    const next = !e2eeActive;
+    setE2eeActive(next);
+    localStorage.setItem('nexora.e2ee.active', String(next));
+    pushToast({
+      type: next ? 'success' : 'warning',
+      title: next ? 'End-to-End Encryption Enabled' : 'Encryption Standard Mode',
+      message: next
+        ? 'AES-GCM 256-bit media stream encryption active.'
+        : 'Standard WebRTC transport encryption active.',
     });
   };
 

@@ -8,6 +8,7 @@ import {
   deleteContact,
   deleteSavedWhiteboard,
   deleteScheduledMeeting,
+  deleteMeetingRecord,
   importWorkspaceBackup,
   loadCallHistory,
   loadContacts,
@@ -76,6 +77,7 @@ interface NexoraContextValue {
   clearHistory: () => void;
   savedRecords: Record<string, SavedMeetingRecord>;
   saveRecord: (record: SavedMeetingRecord) => void;
+  removeRecord: (historyId: string) => void;
   toggleSavedActionItem: (historyId: string, actionId: string) => void;
   contacts: ContactEntry[];
   presenceMap: Record<string, PresenceInfo>;
@@ -280,6 +282,10 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const saveRecord = useCallback((record: SavedMeetingRecord) => {
     setSavedRecords(saveMeetingRecord(record));
+  }, []);
+
+  const removeRecord = useCallback((historyId: string) => {
+    setSavedRecords(deleteMeetingRecord(historyId));
   }, []);
 
   const toggleSavedActionItem = useCallback((historyId: string, actionId: string) => {
@@ -1057,6 +1063,7 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         clearHistory: handleClearHistory,
         savedRecords,
         saveRecord,
+        removeRecord,
         toggleSavedActionItem,
         contacts,
         presenceMap,

@@ -177,6 +177,15 @@ export function saveMeetingRecord(record: SavedMeetingRecord): Record<string, Sa
   return loadSavedMeetingRecords();
 }
 
+export function deleteMeetingRecord(historyId: string): Record<string, SavedMeetingRecord> {
+  const existing = loadSavedMeetingRecords();
+  if (!(historyId in existing)) return existing;
+  const updated = { ...existing };
+  delete updated[historyId];
+  persistSavedMeetingRecords(updated);
+  return loadSavedMeetingRecords();
+}
+
 export function toggleActionItemInRecord(
   historyId: string,
   actionId: string
