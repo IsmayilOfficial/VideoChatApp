@@ -20,6 +20,7 @@ import {
 } from '../types/nexora';
 import { PeerEngine } from '../webrtc/PeerEngine';
 import { useMediaDevices } from '../hooks/useMediaDevices';
+import { useVirtualBackground } from '../hooks/useVirtualBackground';
 
 interface ActiveDirectPeer {
   callId: string;
@@ -53,6 +54,7 @@ interface NexoraContextValue {
   directQuality: ConnectionQualityMetrics;
   directCallDurationSec: number;
   directMedia: ReturnType<typeof useMediaDevices>;
+  directBackground: ReturnType<typeof useVirtualBackground>;
   initiateDirectCall: (targetUserId: string) => Promise<void>;
   acceptDirectCall: () => Promise<void>;
   rejectDirectCall: () => void;
@@ -112,6 +114,36 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     noiseSuppression: preferences.noiseSuppression,
     echoCancellation: preferences.echoCancellation,
   });
+
+  const directBackground = useVirtualBackground(directMedia.localStream, {
+    enabled: directCallPhase !== 'idle',
+  });
+  const directEffectiveStreamRef = useRef<MediaStream | null>(null);
+  directEffectiveStreamRef.current = directBackground.effectiveStream;
+
+  // Replace outbound WebRTC video track whenever processed/raw track changes
+  const directEffectiveVideoTrack =
+    directBackground.effectiveStream?.getVideoTracks()[0] || null;
+  useEffect(() => {
+    if (
+      !peerEngineRef.current ||
+      directMedia.mediaState.screenSharing ||
+      (directCallPhase !== 'connecting' && directCallPhase !== 'connected')
+    ) {
+      return;
+    }
+    if (!directEffectiveVideoTrack || !directBackground.effectiveStream) return;
+    void peerEngineRef.current.replaceTrack(
+      'video',
+      directEffectiveVideoTrack,
+      directBackground.effectiveStream
+    );
+  }, [
+    directBackground.effectiveStream,
+    directCallPhase,
+    directEffectiveVideoTrack,
+    directMedia.mediaState.screenSharing,
+  ]);
 
   const pushToast = useCallback((toast: Omit<ToastItem, 'id'>) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -673,10 +705,15 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const toggleDirectScreenShare = useCallback(async () => {
     if (directMedia.mediaState.screenSharing) {
       const cameraTrack = directMedia.stopScreenShare();
+      const restoredStream = directEffectiveStreamRef.current || directMedia.localStream;
+      const restoredTrack =
+        directBackground.config.mode !== 'none'
+          ? restoredStream?.getVideoTracks()[0] || cameraTrack
+          : cameraTrack;
       await peerEngineRef.current?.replaceTrack(
         'video',
-        cameraTrack,
-        directMedia.localStream || undefined
+        restoredTrack,
+        restoredStream || undefined
       );
       return;
     }
@@ -686,14 +723,19 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       await peerEngineRef.current?.replaceTrack('video', screenTrack, display);
       screenTrack.onended = () => {
         const cameraTrack = directMedia.stopScreenShare();
+        const restoredStream = directEffectiveStreamRef.current || directMedia.localStream;
+        const restoredTrack =
+          directBackground.config.mode !== 'none'
+            ? restoredStream?.getVideoTracks()[0] || cameraTrack
+            : cameraTrack;
         void peerEngineRef.current?.replaceTrack(
           'video',
-          cameraTrack,
-          directMedia.localStream || undefined
+          restoredTrack,
+          restoredStream || undefined
         );
       };
     }
-  }, [directMedia]);
+  }, [directBackground.config.mode, directMedia]);
 
   return (
     <NexoraContext.Provider
@@ -719,6 +761,7 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         directQuality,
         directCallDurationSec,
         directMedia,
+        directBackground,
         initiateDirectCall,
         acceptDirectCall,
         rejectDirectCall,

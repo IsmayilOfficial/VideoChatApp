@@ -112,3 +112,22 @@ export interface ToastItem {
   title: string;
   message?: string;
 }
+
+export type BackgroundEffectMode = 'none' | 'blur' | 'image';
+
+export interface BackgroundPreset {
+  id: string;
+  label: string;
+  subtitle: string;
+  url: string;
+  fallbackGradient: string;
+}
+
+export interface VirtualBackgroundConfig {
+  mode: BackgroundEffectMode;
+  blurIntensity: number;
+  presetId: string | null;
+  imageUrl: string | null;
+  customImageName: string | null;
+}
+

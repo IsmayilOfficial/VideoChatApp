@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Check,
   Copy,
+  Layers,
   Lock,
   Maximize2,
   MessageSquare,
@@ -21,6 +22,7 @@ import {
   VideoOff,
 } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { BackgroundEffectsPanel } from '../components/BackgroundEffectsPanel';
 import { DeviceSettingsPanel } from '../components/DeviceSettingsPanel';
 import { NexoraLogo } from '../components/NexoraLogo';
 import { RoomChatPanel } from '../components/RoomChatPanel';
@@ -29,6 +31,7 @@ import { VideoTile } from '../components/VideoTile';
 import { useNexora } from '../context/NexoraContext';
 import { useAudioLevel } from '../hooks/useAudioLevel';
 import { useMediaDevices } from '../hooks/useMediaDevices';
+import { useVirtualBackground } from '../hooks/useVirtualBackground';
 import { getRoomSummary, verifyRoomPasscode } from '../services/api';
 import {
   ChatMessage,
@@ -66,6 +69,9 @@ export const MeetingRoomPage: React.FC = () => {
     echoCancellation: preferences.echoCancellation,
   });
 
+  const background = useVirtualBackground(media.localStream);
+  const effectActive = background.config.mode !== 'none';
+
   const { level: localMicLevel } = useAudioLevel(media.localStream, media.mediaState.audioEnabled);
 
   const [stage, setStage] = useState<RoomStage>('loading');
@@ -86,6 +92,7 @@ export const MeetingRoomPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<SideTab>('chat');
   const [unreadCount, setUnreadCount] = useState(0);
   const [devicesOpen, setDevicesOpen] = useState(false);
+  const [effectsOpen, setEffectsOpen] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -96,10 +103,35 @@ export const MeetingRoomPage: React.FC = () => {
   const joinedAtRef = useRef<number>(0);
   const peerEnginesRef = useRef<Map<string, PeerEngine>>(new Map());
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const effectiveStreamRef = useRef<MediaStream | null>(null);
+  const screenSharingRef = useRef(false);
+  const screenStreamRef = useRef<MediaStream | null>(null);
 
   stageRef.current = stage;
   sidePanelOpenRef.current = sidePanelOpen;
   activeTabRef.current = activeTab;
+  effectiveStreamRef.current = background.effectiveStream;
+  screenSharingRef.current = media.mediaState.screenSharing;
+  screenStreamRef.current = media.screenStream;
+
+  const getOutgoingStream = useCallback((): MediaStream | null => {
+    return screenSharingRef.current ? screenStreamRef.current : effectiveStreamRef.current;
+  }, []);
+
+  // Push updated processed or raw camera track to all active WebRTC peers
+  const effectiveVideoTrack = background.effectiveStream?.getVideoTracks()[0] || null;
+  useEffect(() => {
+    if (stage !== 'active' || media.mediaState.screenSharing) return;
+    if (!effectiveVideoTrack || !background.effectiveStream) return;
+    for (const engine of peerEnginesRef.current.values()) {
+      void engine.replaceTrack('video', effectiveVideoTrack, background.effectiveStream);
+    }
+  }, [
+    background.effectiveStream,
+    effectiveVideoTrack,
+    media.mediaState.screenSharing,
+    stage,
+  ]);
 
   const cleanupPeers = useCallback(() => {
     for (const engine of peerEnginesRef.current.values()) {
@@ -237,9 +269,7 @@ export const MeetingRoomPage: React.FC = () => {
       setMessages(payload.messages);
       setStage('active');
 
-      const outgoingStream = media.mediaState.screenSharing
-        ? media.screenStream
-        : media.localStream;
+      const outgoingStream = getOutgoingStream();
 
       for (const peer of payload.participants) {
         if (peer.userId !== userId) {
@@ -266,10 +296,7 @@ export const MeetingRoomPage: React.FC = () => {
         return [...prev, payload.participant];
       });
       if (payload.participant.userId !== userId && stageRef.current === 'active') {
-        const outgoingStream = media.mediaState.screenSharing
-          ? media.screenStream
-          : media.localStream;
-        createPeerConnection(payload.participant.userId, outgoingStream);
+        createPeerConnection(payload.participant.userId, getOutgoingStream());
       }
     };
 
@@ -364,10 +391,7 @@ export const MeetingRoomPage: React.FC = () => {
       sdp: RTCSessionDescriptionInit;
     }) => {
       if (payload.roomId !== normalizedRoomId || stageRef.current !== 'active') return;
-      const outgoingStream = media.mediaState.screenSharing
-        ? media.screenStream
-        : media.localStream;
-      const engine = createPeerConnection(payload.fromUserId, outgoingStream);
+      const engine = createPeerConnection(payload.fromUserId, getOutgoingStream());
       await engine?.handleRemoteSdp(payload.sdp);
     };
 
@@ -425,6 +449,7 @@ export const MeetingRoomPage: React.FC = () => {
   }, [
     cleanupPeers,
     createPeerConnection,
+    getOutgoingStream,
     media,
     navigate,
     normalizedRoomId,
@@ -490,9 +515,10 @@ export const MeetingRoomPage: React.FC = () => {
           setMessages(res.messages || []);
           setStage('active');
 
+          const outgoingStream = getOutgoingStream();
           for (const peer of res.participants || []) {
             if (peer.userId !== userId) {
-              createPeerConnection(peer.userId, media.localStream);
+              createPeerConnection(peer.userId, outgoingStream);
             }
           }
         }
@@ -528,8 +554,13 @@ export const MeetingRoomPage: React.FC = () => {
   const handleToggleScreenShare = async () => {
     if (media.mediaState.screenSharing) {
       const cameraTrack = media.stopScreenShare();
+      const restoredStream = effectiveStreamRef.current || media.localStream;
+      const restoredTrack =
+        background.config.mode !== 'none'
+          ? restoredStream?.getVideoTracks()[0] || cameraTrack
+          : cameraTrack;
       for (const engine of peerEnginesRef.current.values()) {
-        await engine.replaceTrack('video', cameraTrack, media.localStream || undefined);
+        await engine.replaceTrack('video', restoredTrack, restoredStream || undefined);
       }
       emitMediaStateUpdate({ ...media.mediaState, screenSharing: false });
       return;
@@ -546,8 +577,13 @@ export const MeetingRoomPage: React.FC = () => {
 
     screenTrack.onended = () => {
       const cameraTrack = media.stopScreenShare();
+      const restoredStream = effectiveStreamRef.current || media.localStream;
+      const restoredTrack =
+        background.config.mode !== 'none'
+          ? restoredStream?.getVideoTracks()[0] || cameraTrack
+          : cameraTrack;
       for (const engine of peerEnginesRef.current.values()) {
-        void engine.replaceTrack('video', cameraTrack, media.localStream || undefined);
+        void engine.replaceTrack('video', restoredTrack, restoredStream || undefined);
       }
       emitMediaStateUpdate({
         ...media.mediaState,
@@ -567,7 +603,7 @@ export const MeetingRoomPage: React.FC = () => {
 
   const handleSwitchVideo = async (deviceId: string) => {
     const track = await media.switchVideoInput(deviceId);
-    if (track && !media.mediaState.screenSharing) {
+    if (track && !media.mediaState.screenSharing && background.config.mode === 'none') {
       for (const engine of peerEnginesRef.current.values()) {
         await engine.replaceTrack('video', track, media.localStream || undefined);
       }
@@ -699,7 +735,7 @@ export const MeetingRoomPage: React.FC = () => {
           <div className="grid w-full grid-cols-1 gap-8 lg:grid-cols-12 items-center">
             <div className="space-y-4 lg:col-span-7">
               <VideoTile
-                stream={media.localStream}
+                stream={background.effectiveStream}
                 name={preferences.displayName}
                 isLocal
                 muted
@@ -745,7 +781,7 @@ export const MeetingRoomPage: React.FC = () => {
                   </button>
                 </div>
 
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-2 sm:gap-3">
                   <div className="hidden sm:flex items-center gap-2 text-xs text-slate-400">
                     <span>Mic Level</span>
                     <div className="h-1.5 w-20 overflow-hidden rounded-full bg-[#12182B]">
@@ -755,6 +791,19 @@ export const MeetingRoomPage: React.FC = () => {
                       />
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setEffectsOpen(true)}
+                    aria-label="Background effects"
+                    className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                      effectActive
+                        ? 'border-indigo-400/60 bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500/30'
+                        : 'border-white/10 bg-[#12182B] text-slate-200 hover:bg-[#19213A]'
+                    }`}
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    <span>Effects</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => setDevicesOpen(true)}
@@ -847,6 +896,25 @@ export const MeetingRoomPage: React.FC = () => {
           </div>
         </main>
 
+        <BackgroundEffectsPanel
+          open={effectsOpen}
+          onClose={() => setEffectsOpen(false)}
+          config={background.config}
+          customImageUrl={background.customImageUrl}
+          hasActiveCamera={
+            media.mediaState.videoEnabled &&
+            Boolean(media.localStream?.getVideoTracks().some((t) => t.readyState === 'live'))
+          }
+          error={background.error}
+          onSelectMode={background.setMode}
+          onChangeBlurIntensity={background.setBlurIntensity}
+          onSelectPreset={background.selectPreset}
+          onUploadCustomImage={(file) => {
+            background.uploadCustomImage(file);
+          }}
+          onClearCustomImage={background.clearCustomImage}
+        />
+
         <DeviceSettingsPanel
           open={devicesOpen}
           onClose={() => setDevicesOpen(false)}
@@ -878,7 +946,7 @@ export const MeetingRoomPage: React.FC = () => {
 
   const localDisplayStream = media.mediaState.screenSharing
     ? media.screenStream
-    : media.localStream;
+    : background.effectiveStream;
 
   const firstQuality = Object.values(peerQualities)[0];
 
@@ -1160,6 +1228,20 @@ export const MeetingRoomPage: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => setEffectsOpen(true)}
+            aria-label="Background effects"
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+              effectActive
+                ? 'border-indigo-400/60 bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500/30'
+                : 'border-white/10 bg-[#141A2E] text-slate-200 hover:bg-[#1B233D]'
+            }`}
+          >
+            <Layers className="h-4 w-4" />
+            <span className="hidden md:inline">Effects</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setDevicesOpen(true)}
             aria-label="Audio and video devices"
             className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-white/10 bg-[#141A2E] px-3 py-2 text-slate-200 hover:bg-[#1B233D] transition-colors"
@@ -1178,6 +1260,25 @@ export const MeetingRoomPage: React.FC = () => {
           </button>
         </div>
       </footer>
+
+      <BackgroundEffectsPanel
+        open={effectsOpen}
+        onClose={() => setEffectsOpen(false)}
+        config={background.config}
+        customImageUrl={background.customImageUrl}
+        hasActiveCamera={
+          media.mediaState.videoEnabled &&
+          Boolean(media.localStream?.getVideoTracks().some((t) => t.readyState === 'live'))
+        }
+        error={background.error}
+        onSelectMode={background.setMode}
+        onChangeBlurIntensity={background.setBlurIntensity}
+        onSelectPreset={background.selectPreset}
+        onUploadCustomImage={(file) => {
+          background.uploadCustomImage(file);
+        }}
+        onClearCustomImage={background.clearCustomImage}
+      />
 
       <DeviceSettingsPanel
         open={devicesOpen}

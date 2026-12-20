@@ -1,5 +1,6 @@
 import React, { useRef, useState } from 'react';
 import {
+  Layers,
   Maximize2,
   Mic,
   MicOff,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useNexora } from '../context/NexoraContext';
 import { formatDuration } from '../utils/formatters';
+import { BackgroundEffectsPanel } from './BackgroundEffectsPanel';
 import { DeviceSettingsPanel } from './DeviceSettingsPanel';
 import { NexoraLogo } from './NexoraLogo';
 import { VideoTile } from './VideoTile';
@@ -28,6 +30,7 @@ export const DirectCallView: React.FC = () => {
     directQuality,
     directCallDurationSec,
     directMedia,
+    directBackground,
     endDirectCall,
     toggleDirectScreenShare,
   } = useNexora();
@@ -35,6 +38,7 @@ export const DirectCallView: React.FC = () => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [devicesOpen, setDevicesOpen] = useState(false);
+  const [effectsOpen, setEffectsOpen] = useState(false);
 
   if (directCallPhase !== 'connecting' && directCallPhase !== 'connected') {
     return null;
@@ -56,7 +60,9 @@ export const DirectCallView: React.FC = () => {
 
   const localDisplayStream = directMedia.mediaState.screenSharing
     ? directMedia.screenStream
-    : directMedia.localStream;
+    : directBackground.effectiveStream;
+
+  const effectActive = directBackground.config.mode !== 'none';
 
   const qualityColor =
     directQuality.tier === 'excellent' || directQuality.tier === 'good'
@@ -201,6 +207,20 @@ export const DirectCallView: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => setEffectsOpen(true)}
+            aria-label="Background effects"
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+              effectActive
+                ? 'border-indigo-400/60 bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500/30'
+                : 'border-white/10 bg-[#141A2E] text-slate-200 hover:bg-[#1B233D]'
+            }`}
+          >
+            <Layers className="h-4 w-4" />
+            <span className="hidden sm:inline">Effects</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setDevicesOpen(true)}
             aria-label="Audio and video settings"
             className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-white/10 bg-[#141A2E] px-3.5 py-2.5 text-sm font-medium text-slate-200 hover:bg-[#1B233D] transition-colors"
@@ -219,6 +239,25 @@ export const DirectCallView: React.FC = () => {
           </button>
         </div>
       </footer>
+
+      <BackgroundEffectsPanel
+        open={effectsOpen}
+        onClose={() => setEffectsOpen(false)}
+        config={directBackground.config}
+        customImageUrl={directBackground.customImageUrl}
+        hasActiveCamera={
+          directMedia.mediaState.videoEnabled &&
+          Boolean(directMedia.localStream?.getVideoTracks().some((t) => t.readyState === 'live'))
+        }
+        error={directBackground.error}
+        onSelectMode={directBackground.setMode}
+        onChangeBlurIntensity={directBackground.setBlurIntensity}
+        onSelectPreset={directBackground.selectPreset}
+        onUploadCustomImage={(file) => {
+          directBackground.uploadCustomImage(file);
+        }}
+        onClearCustomImage={directBackground.clearCustomImage}
+      />
 
       <DeviceSettingsPanel
         open={devicesOpen}
