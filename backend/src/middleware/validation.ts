@@ -64,6 +64,18 @@ export const chatSendSchema = z.object({
   text: z.string().trim().min(1).max(1000),
 });
 
+export const ALLOWED_REACTION_EMOJIS = ['👍', '👏', '❤️', '😂', '🎉', '🤔'] as const;
+
+export const roomHandSchema = z.object({
+  roomId: roomIdParamSchema,
+  raised: z.boolean(),
+});
+
+export const roomReactionSchema = z.object({
+  roomId: roomIdParamSchema,
+  emoji: z.enum(ALLOWED_REACTION_EMOJIS),
+});
+
 export const webrtcSdpSchema = z.object({
   targetUserId: z.string().regex(/^NX-[A-Z0-9]{4}-[A-Z0-9]{4}$/),
   callId: z.string().uuid().optional(),

@@ -3,11 +3,13 @@ import {
   callIdSchema,
   callInitiateSchema,
   chatSendSchema,
+  roomHandSchema,
   roomHostActionSchema,
   roomIdParamSchema,
   roomJoinSchema,
   roomLockSchema,
   roomMediaUpdateSchema,
+  roomReactionSchema,
   webrtcIceSchema,
   webrtcSdpSchema,
 } from '../middleware/validation';
@@ -459,6 +461,43 @@ export function registerSocketHandlers(io: Server): void {
         roomId: parsed.data.roomId,
         userId,
         mediaState: updated.mediaState,
+      });
+    });
+
+    socket.on('room:hand', (payload) => {
+      if (!checkRateLimit(socket)) return;
+      const parsed = roomHandSchema.safeParse(payload);
+      if (!parsed.success) return;
+
+      const updated = roomService.setHandRaised(
+        parsed.data.roomId,
+        userId,
+        parsed.data.raised
+      );
+      if (!updated) return;
+
+      io.to(`room:${parsed.data.roomId}`).emit('room:hand-updated', {
+        roomId: parsed.data.roomId,
+        userId,
+        raised: Boolean(updated.handRaised),
+      });
+    });
+
+    socket.on('room:reaction', (payload) => {
+      if (!checkRateLimit(socket)) return;
+      const parsed = roomReactionSchema.safeParse(payload);
+      if (!parsed.success) return;
+
+      const participant = roomService.getParticipant(parsed.data.roomId, userId);
+      if (!participant) return;
+
+      io.to(`room:${parsed.data.roomId}`).emit('room:reaction', {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        roomId: parsed.data.roomId,
+        senderId: participant.userId,
+        senderName: participant.displayName,
+        emoji: parsed.data.emoji,
+        timestamp: Date.now(),
       });
     });
 

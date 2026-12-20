@@ -1,10 +1,21 @@
 import React, { useEffect, useRef } from 'react';
-import { Mic, MicOff, Monitor, PictureInPicture2, VideoOff } from 'lucide-react';
+import {
+  Hand,
+  Mic,
+  MicOff,
+  Monitor,
+  PictureInPicture2,
+  Pin,
+  PinOff,
+  VideoOff,
+} from 'lucide-react';
 import { useAudioLevel } from '../hooks/useAudioLevel';
 import { getInitials } from '../utils/formatters';
+import { AudioLevelIndicator } from './AudioLevelIndicator';
 
 interface VideoTileProps {
   stream: MediaStream | null;
+  audioLevelStream?: MediaStream | null;
   name: string;
   isLocal?: boolean;
   muted?: boolean;
@@ -12,6 +23,9 @@ interface VideoTileProps {
   videoEnabled?: boolean;
   screenSharing?: boolean;
   isHost?: boolean;
+  handRaised?: boolean;
+  pinned?: boolean;
+  onTogglePin?: () => void;
   audioOutputId?: string;
   compact?: boolean;
   className?: string;
@@ -19,6 +33,7 @@ interface VideoTileProps {
 
 export const VideoTile: React.FC<VideoTileProps> = ({
   stream,
+  audioLevelStream,
   name,
   isLocal = false,
   muted = false,
@@ -26,12 +41,18 @@ export const VideoTile: React.FC<VideoTileProps> = ({
   videoEnabled = true,
   screenSharing = false,
   isHost = false,
+  handRaised = false,
+  pinned = false,
+  onTogglePin,
   audioOutputId,
   compact = false,
   className = '',
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const { isSpeaking } = useAudioLevel(stream, audioEnabled);
+  const { level: audioLevel, isSpeaking } = useAudioLevel(
+    audioLevelStream ?? stream,
+    audioEnabled
+  );
 
   const hasLiveVideoTrack =
     Boolean(stream) &&
@@ -74,12 +95,47 @@ export const VideoTile: React.FC<VideoTileProps> = ({
 
   return (
     <div
-      className={`relative overflow-hidden rounded-2xl border bg-[#0B1020] transition-colors duration-150 ${
-        isSpeaking && audioEnabled
-          ? 'border-cyan-400/75 ring-2 ring-cyan-400/25'
-          : 'border-white/10'
+      className={`group relative overflow-hidden rounded-2xl border bg-[#0B1020] transition-colors duration-150 ${
+        pinned
+          ? 'border-indigo-400/75 ring-2 ring-indigo-500/20'
+          : isSpeaking && audioEnabled
+            ? 'border-cyan-400/75 ring-2 ring-cyan-400/25'
+            : handRaised
+              ? 'border-amber-400/65 ring-1 ring-amber-400/20'
+              : 'border-white/10'
       } ${className}`}
     >
+      {/* Top overlays: raised hand indicator and pin control */}
+      {(handRaised || onTogglePin) && (
+        <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between p-2.5">
+          <div>
+            {handRaised && (
+              <span
+                aria-label={`${name} raised hand`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/20 px-2 py-1 text-[11px] font-medium text-amber-200 backdrop-blur-sm"
+              >
+                <Hand className="h-3.5 w-3.5" />
+                {!compact && <span>Hand raised</span>}
+              </span>
+            )}
+          </div>
+          {onTogglePin && (
+            <button
+              type="button"
+              onClick={onTogglePin}
+              aria-label={pinned ? `Unpin ${name}` : `Pin ${name}`}
+              title={pinned ? 'Unpin participant' : 'Pin to spotlight'}
+              className={`pointer-events-auto inline-flex h-7 w-7 items-center justify-center rounded-lg border backdrop-blur-sm transition-all focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 ${
+                pinned
+                  ? 'border-indigo-400/50 bg-indigo-500/30 text-indigo-100 opacity-100'
+                  : 'border-white/15 bg-black/55 text-slate-200 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 hover:bg-black/80'
+              }`}
+            >
+              {pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+            </button>
+          )}
+        </div>
+      )}
       <video
         ref={videoRef}
         autoPlay
@@ -137,12 +193,36 @@ export const VideoTile: React.FC<VideoTileProps> = ({
             </button>
           )}
           <span
-            title={audioEnabled ? 'Microphone active' : 'Microphone muted'}
-            className={`flex h-6 w-6 items-center justify-center rounded-lg ${
-              audioEnabled ? 'bg-black/45 text-slate-100' : 'bg-rose-500/20 text-rose-300'
+            title={
+              audioEnabled
+                ? isSpeaking
+                  ? 'Speaking'
+                  : 'Microphone active'
+                : 'Microphone muted'
+            }
+            className={`flex h-6 items-center justify-center rounded-lg transition-colors ${
+              audioEnabled
+                ? isSpeaking
+                  ? 'bg-cyan-500/20 px-1.5 text-cyan-300'
+                  : 'w-6 bg-black/45 text-slate-100'
+                : 'w-6 bg-rose-500/20 text-rose-300'
             }`}
           >
-            {audioEnabled ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
+            {audioEnabled ? (
+              isSpeaking ? (
+                <AudioLevelIndicator
+                  level={audioLevel}
+                  active
+                  variant="bars"
+                  barCount={3}
+                  label={`${name} microphone level`}
+                />
+              ) : (
+                <Mic className="h-3.5 w-3.5" />
+              )
+            ) : (
+              <MicOff className="h-3.5 w-3.5" />
+            )}
           </span>
         </div>
       </div>

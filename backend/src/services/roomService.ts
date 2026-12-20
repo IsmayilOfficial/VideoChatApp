@@ -158,6 +158,7 @@ export class RoomService {
         videoEnabled: true,
         screenSharing: false,
       },
+      handRaised: false,
     };
     room.participants.set(params.userId, participant);
     return { status: 'joined', room, participant };
@@ -184,6 +185,7 @@ export class RoomService {
         videoEnabled: true,
         screenSharing: false,
       },
+      handRaised: false,
     };
     room.participants.set(guest.userId, participant);
     return { room, participant };
@@ -221,6 +223,21 @@ export class RoomService {
     if (!participant) return null;
     participant.mediaState = mediaState;
     return participant;
+  }
+
+  setHandRaised(roomId: string, userId: string, raised: boolean): RoomParticipant | null {
+    const room = this.getRoom(roomId);
+    if (!room) return null;
+    const participant = room.participants.get(userId);
+    if (!participant) return null;
+    participant.handRaised = raised;
+    return participant;
+  }
+
+  getParticipant(roomId: string, userId: string): RoomParticipant | null {
+    const room = this.getRoom(roomId);
+    if (!room) return null;
+    return room.participants.get(userId) || null;
   }
 
   addChatMessage(roomId: string, senderId: string, text: string): ChatMessage | null {

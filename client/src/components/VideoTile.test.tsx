@@ -1,5 +1,5 @@
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 import { VideoTile } from './VideoTile';
 
 describe('VideoTile', () => {
@@ -23,5 +23,22 @@ describe('VideoTile', () => {
   it('shows host indicator when participant is host', () => {
     render(<VideoTile stream={null} name="Morgan Chen" isHost />);
     expect(screen.getByText('· Host')).toBeInTheDocument();
+  });
+
+  it('renders raised hand badge and triggers pin toggle', () => {
+    const onTogglePin = vi.fn();
+    render(
+      <VideoTile
+        stream={null}
+        name="Taylor Kim"
+        handRaised
+        pinned={false}
+        onTogglePin={onTogglePin}
+      />
+    );
+
+    expect(screen.getByLabelText('Taylor Kim raised hand')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Pin Taylor Kim' }));
+    expect(onTogglePin).toHaveBeenCalledTimes(1);
   });
 });

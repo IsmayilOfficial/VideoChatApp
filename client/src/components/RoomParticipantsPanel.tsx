@@ -2,6 +2,7 @@ import React from 'react';
 import {
   Check,
   Crown,
+  Hand,
   Lock,
   Mic,
   MicOff,
@@ -39,12 +40,22 @@ export const RoomParticipantsPanel: React.FC<RoomParticipantsPanelProps> = ({
   onKickParticipant,
   onEndMeetingForAll,
 }) => {
+  const raisedCount = participants.filter((p) => p.handRaised).length;
+
   return (
     <div className="flex h-full flex-col">
       <div className="border-b border-white/10 px-4 py-3">
-        <h3 className="font-display text-sm font-semibold text-slate-100">
-          Participants ({participants.length})
-        </h3>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="font-display text-sm font-semibold text-slate-100">
+            Participants ({participants.length})
+          </h3>
+          {raisedCount > 0 && (
+            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-300">
+              <Hand className="h-3 w-3" />
+              <span>{raisedCount}</span>
+            </span>
+          )}
+        </div>
         <p className="text-[11px] text-slate-400">
           {locked ? 'Room is locked to new guests' : 'Anyone with link can request entry'}
         </p>
@@ -119,6 +130,15 @@ export const RoomParticipantsPanel: React.FC<RoomParticipantsPanelProps> = ({
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {p.handRaised && (
+                    <span
+                      title="Hand raised"
+                      aria-label={`${p.displayName} raised hand`}
+                      className="text-amber-300"
+                    >
+                      <Hand className="h-3.5 w-3.5" />
+                    </span>
+                  )}
                   <span
                     className={
                       p.mediaState.audioEnabled ? 'text-slate-300' : 'text-rose-400'

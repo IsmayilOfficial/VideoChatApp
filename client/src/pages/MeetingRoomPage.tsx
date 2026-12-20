@@ -2,9 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  AudioLines,
   Check,
   Copy,
+  Hand,
+  Keyboard,
   Layers,
+  LayoutGrid,
   Lock,
   Maximize2,
   MessageSquare,
@@ -13,35 +17,62 @@ import {
   Minimize2,
   Monitor,
   MonitorOff,
+  PanelLeft,
   PhoneOff,
   Settings2,
   Share2,
   Signal,
+  Smile,
   Users,
   Video,
   VideoOff,
 } from 'lucide-react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { AudioLevelIndicator } from '../components/AudioLevelIndicator';
 import { BackgroundEffectsPanel } from '../components/BackgroundEffectsPanel';
 import { DeviceSettingsPanel } from '../components/DeviceSettingsPanel';
+import {
+  KeyboardShortcutsModal,
+  ShortcutEntry,
+} from '../components/KeyboardShortcutsModal';
 import { NexoraLogo } from '../components/NexoraLogo';
+import {
+  REACTION_CHOICES,
+  ReactionsOverlay,
+} from '../components/ReactionsOverlay';
 import { RoomChatPanel } from '../components/RoomChatPanel';
 import { RoomParticipantsPanel } from '../components/RoomParticipantsPanel';
 import { VideoTile } from '../components/VideoTile';
 import { useNexora } from '../context/NexoraContext';
 import { useAudioLevel } from '../hooks/useAudioLevel';
+import { useCallKeyboardShortcuts } from '../hooks/useCallKeyboardShortcuts';
 import { useMediaDevices } from '../hooks/useMediaDevices';
+import { useNoiseSuppression } from '../hooks/useNoiseSuppression';
 import { useVirtualBackground } from '../hooks/useVirtualBackground';
 import { getRoomSummary, verifyRoomPasscode } from '../services/api';
 import {
   ChatMessage,
   ConnectionQualityMetrics,
+  FloatingReaction,
+  MeetingLayoutMode,
   RoomParticipant,
   RoomSummary,
   WaitingGuest,
 } from '../types/nexora';
 import { copyTextToClipboard, formatDuration } from '../utils/formatters';
 import { PeerEngine } from '../webrtc/PeerEngine';
+
+const MEETING_SHORTCUTS: ShortcutEntry[] = [
+  { keys: 'M', label: 'Mute / unmute microphone' },
+  { keys: 'V', label: 'Turn camera on / off' },
+  { keys: 'S', label: 'Start / stop screen share' },
+  { keys: 'H', label: 'Raise / lower hand' },
+  { keys: 'C', label: 'Toggle live chat panel' },
+  { keys: 'P', label: 'Toggle participants panel' },
+  { keys: 'L', label: 'Switch gallery / spotlight layout' },
+  { keys: 'F', label: 'Toggle fullscreen' },
+  { keys: '?', label: 'Show / hide shortcuts' },
+];
 
 type RoomStage = 'loading' | 'error' | 'prejoin' | 'waiting' | 'active';
 type SideTab = 'chat' | 'participants';
@@ -56,6 +87,7 @@ export const MeetingRoomPage: React.FC = () => {
     socketStatus,
     userId,
     preferences,
+    updatePreferences,
     iceConfig,
     pushToast,
     recordHistory,
@@ -72,7 +104,24 @@ export const MeetingRoomPage: React.FC = () => {
   const background = useVirtualBackground(media.localStream);
   const effectActive = background.config.mode !== 'none';
 
-  const { level: localMicLevel } = useAudioLevel(media.localStream, media.mediaState.audioEnabled);
+  const noiseSuppression = useNoiseSuppression(media.localStream, {
+    initialMode: preferences.noiseSuppression
+      ? preferences.noiseSuppressionMode || 'balanced'
+      : 'off',
+    audioEnabled: media.mediaState.audioEnabled,
+    onModeChange: (nextMode) => {
+      void updatePreferences({
+        noiseSuppression: nextMode !== 'off',
+        noiseSuppressionMode: nextMode,
+      });
+    },
+  });
+
+  const {
+    level: localMicLevel,
+    peakLevel: localMicPeak,
+    db: localMicDb,
+  } = useAudioLevel(noiseSuppression.effectiveStream, media.mediaState.audioEnabled);
 
   const [stage, setStage] = useState<RoomStage>('loading');
   const [roomSummary, setRoomSummary] = useState<RoomSummary | null>(null);
@@ -93,6 +142,11 @@ export const MeetingRoomPage: React.FC = () => {
   const [unreadCount, setUnreadCount] = useState(0);
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [effectsOpen, setEffectsOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [reactionsOpen, setReactionsOpen] = useState(false);
+  const [reactions, setReactions] = useState<FloatingReaction[]>([]);
+  const [layoutMode, setLayoutMode] = useState<MeetingLayoutMode>('gallery');
+  const [pinnedUserId, setPinnedUserId] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -104,6 +158,7 @@ export const MeetingRoomPage: React.FC = () => {
   const peerEnginesRef = useRef<Map<string, PeerEngine>>(new Map());
   const containerRef = useRef<HTMLDivElement | null>(null);
   const effectiveStreamRef = useRef<MediaStream | null>(null);
+  const effectiveAudioStreamRef = useRef<MediaStream | null>(null);
   const screenSharingRef = useRef(false);
   const screenStreamRef = useRef<MediaStream | null>(null);
 
@@ -111,12 +166,33 @@ export const MeetingRoomPage: React.FC = () => {
   sidePanelOpenRef.current = sidePanelOpen;
   activeTabRef.current = activeTab;
   effectiveStreamRef.current = background.effectiveStream;
+  effectiveAudioStreamRef.current = noiseSuppression.effectiveStream;
   screenSharingRef.current = media.mediaState.screenSharing;
   screenStreamRef.current = media.screenStream;
 
   const getOutgoingStream = useCallback((): MediaStream | null => {
-    return screenSharingRef.current ? screenStreamRef.current : effectiveStreamRef.current;
+    const videoSource = screenSharingRef.current
+      ? screenStreamRef.current
+      : effectiveStreamRef.current;
+    const audioSource = effectiveAudioStreamRef.current;
+    const tracks: MediaStreamTrack[] = [];
+    const audioTrack = audioSource?.getAudioTracks()[0];
+    const videoTrack = videoSource?.getVideoTracks()[0];
+    if (audioTrack) tracks.push(audioTrack);
+    if (videoTrack) tracks.push(videoTrack);
+    if (tracks.length === 0) return videoSource || audioSource || null;
+    return new MediaStream(tracks);
   }, []);
+
+  // Push updated processed or raw audio track to all active WebRTC peers
+  const effectiveAudioTrack = noiseSuppression.effectiveStream?.getAudioTracks()[0] || null;
+  useEffect(() => {
+    if (stage !== 'active') return;
+    if (!effectiveAudioTrack || !noiseSuppression.effectiveStream) return;
+    for (const engine of peerEnginesRef.current.values()) {
+      void engine.replaceTrack('audio', effectiveAudioTrack, noiseSuppression.effectiveStream);
+    }
+  }, [effectiveAudioTrack, noiseSuppression.effectiveStream, stage]);
 
   // Push updated processed or raw camera track to all active WebRTC peers
   const effectiveVideoTrack = background.effectiveStream?.getVideoTracks()[0] || null;
@@ -303,6 +379,7 @@ export const MeetingRoomPage: React.FC = () => {
     const handleParticipantLeft = (payload: { roomId: string; userId: string }) => {
       if (payload.roomId !== normalizedRoomId) return;
       setParticipants((prev) => prev.filter((p) => p.userId !== payload.userId));
+      setPinnedUserId((prev) => (prev === payload.userId ? null : prev));
       const engine = peerEnginesRef.current.get(payload.userId);
       if (engine) {
         engine.destroy();
@@ -415,11 +492,51 @@ export const MeetingRoomPage: React.FC = () => {
       await engine?.handleRemoteIceCandidate(payload.candidate);
     };
 
+    const handleHandUpdated = (payload: {
+      roomId: string;
+      userId: string;
+      raised: boolean;
+    }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      setParticipants((prev) => {
+        const target = prev.find((p) => p.userId === payload.userId);
+        if (payload.raised && payload.userId !== userId && target && !target.handRaised) {
+          pushToast({
+            type: 'info',
+            title: 'Hand Raised',
+            message: `${target.displayName} raised their hand.`,
+          });
+        }
+        return prev.map((p) =>
+          p.userId === payload.userId ? { ...p, handRaised: payload.raised } : p
+        );
+      });
+    };
+
+    const handleReaction = (payload: {
+      id: string;
+      roomId: string;
+      senderId: string;
+      senderName: string;
+      emoji: string;
+      timestamp: number;
+    }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      const xPercent = 18 + Math.round(Math.random() * 64);
+      const item: FloatingReaction = { ...payload, xPercent };
+      setReactions((prev) => [...prev.slice(-11), item]);
+      window.setTimeout(() => {
+        setReactions((prev) => prev.filter((entry) => entry.id !== item.id));
+      }, 3300);
+    };
+
     socket.on('room:admitted', handleAdmitted);
     socket.on('room:denied', handleDenied);
     socket.on('room:participant-joined', handleParticipantJoined);
     socket.on('room:participant-left', handleParticipantLeft);
     socket.on('room:participant-media', handleParticipantMedia);
+    socket.on('room:hand-updated', handleHandUpdated);
+    socket.on('room:reaction', handleReaction);
     socket.on('room:waiting-updated', handleWaitingUpdated);
     socket.on('room:host-changed', handleHostChanged);
     socket.on('room:lock-changed', handleLockChanged);
@@ -436,6 +553,8 @@ export const MeetingRoomPage: React.FC = () => {
       socket.off('room:participant-joined', handleParticipantJoined);
       socket.off('room:participant-left', handleParticipantLeft);
       socket.off('room:participant-media', handleParticipantMedia);
+      socket.off('room:hand-updated', handleHandUpdated);
+      socket.off('room:reaction', handleReaction);
       socket.off('room:waiting-updated', handleWaitingUpdated);
       socket.off('room:host-changed', handleHostChanged);
       socket.off('room:lock-changed', handleLockChanged);
@@ -594,7 +713,7 @@ export const MeetingRoomPage: React.FC = () => {
 
   const handleSwitchAudio = async (deviceId: string) => {
     const track = await media.switchAudioInput(deviceId);
-    if (track) {
+    if (track && !noiseSuppression.isActive) {
       for (const engine of peerEnginesRef.current.values()) {
         await engine.replaceTrack('audio', track, media.localStream || undefined);
       }
@@ -685,6 +804,51 @@ export const MeetingRoomPage: React.FC = () => {
     }
   };
 
+  const localParticipant = participants.find((p) => p.userId === userId);
+  const localHandRaised = Boolean(localParticipant?.handRaised);
+  const raisedHandsCount = participants.filter((p) => p.handRaised).length;
+
+  const handleToggleHand = () => {
+    if (stage !== 'active' || !socket) return;
+    const nextRaised = !localHandRaised;
+    setParticipants((prev) =>
+      prev.map((p) => (p.userId === userId ? { ...p, handRaised: nextRaised } : p))
+    );
+    socket.emit('room:hand', { roomId: normalizedRoomId, raised: nextRaised });
+  };
+
+  const handleSendReaction = (emoji: string) => {
+    if (stage !== 'active' || !socket) return;
+    socket.emit('room:reaction', { roomId: normalizedRoomId, emoji });
+    setReactionsOpen(false);
+  };
+
+  const handleTogglePin = (targetUserId: string) => {
+    setPinnedUserId((prev) => {
+      const next = prev === targetUserId ? null : targetUserId;
+      if (next) {
+        setLayoutMode('spotlight');
+      }
+      return next;
+    });
+  };
+
+  const handleToggleLayout = () => {
+    setLayoutMode((prev) => (prev === 'gallery' ? 'spotlight' : 'gallery'));
+  };
+
+  useCallKeyboardShortcuts(stage === 'active', {
+    onToggleAudio: handleToggleAudio,
+    onToggleVideo: handleToggleVideo,
+    onToggleScreenShare: () => void handleToggleScreenShare(),
+    onToggleHand: handleToggleHand,
+    onToggleChat: () => openPanelTab('chat'),
+    onToggleParticipants: () => openPanelTab('participants'),
+    onToggleLayout: handleToggleLayout,
+    onToggleFullscreen: () => void toggleFullscreen(),
+    onToggleHelp: () => setShortcutsOpen((open) => !open),
+  });
+
   if (stage === 'loading') {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-[#070913] p-6 text-slate-200">
@@ -736,6 +900,7 @@ export const MeetingRoomPage: React.FC = () => {
             <div className="space-y-4 lg:col-span-7">
               <VideoTile
                 stream={background.effectiveStream}
+                audioLevelStream={noiseSuppression.effectiveStream}
                 name={preferences.displayName}
                 isLocal
                 muted
@@ -781,16 +946,35 @@ export const MeetingRoomPage: React.FC = () => {
                   </button>
                 </div>
 
-                <div className="flex items-center gap-2 sm:gap-3">
-                  <div className="hidden sm:flex items-center gap-2 text-xs text-slate-400">
-                    <span>Mic Level</span>
-                    <div className="h-1.5 w-20 overflow-hidden rounded-full bg-[#12182B]">
-                      <div
-                        className="h-full bg-cyan-400 transition-[width] duration-75"
-                        style={{ width: `${Math.min(100, Math.round(localMicLevel * 220))}%` }}
-                      />
-                    </div>
+                <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                  <div className="hidden sm:block w-36">
+                    <AudioLevelIndicator
+                      variant="meter"
+                      level={localMicLevel}
+                      peakLevel={localMicPeak}
+                      active={media.mediaState.audioEnabled}
+                      db={localMicDb}
+                      label="Mic"
+                    />
                   </div>
+                  <button
+                    type="button"
+                    onClick={noiseSuppression.toggleSuppression}
+                    aria-label={
+                      noiseSuppression.isActive
+                        ? 'Disable noise suppression'
+                        : 'Enable noise suppression'
+                    }
+                    aria-pressed={noiseSuppression.isActive}
+                    className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                      noiseSuppression.isActive
+                        ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+                        : 'border-white/10 bg-[#12182B] text-slate-300 hover:bg-[#19213A]'
+                    }`}
+                  >
+                    <AudioLines className="h-3.5 w-3.5" />
+                    <span>{noiseSuppression.isActive ? 'Noise Filter' : 'Raw Audio'}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => setEffectsOpen(true)}
@@ -927,6 +1111,12 @@ export const MeetingRoomPage: React.FC = () => {
           onSelectAudioInput={(id) => void handleSwitchAudio(id)}
           onSelectVideoInput={(id) => void handleSwitchVideo(id)}
           onSelectAudioOutput={media.setAudioOutput}
+          audioLevelStream={noiseSuppression.effectiveStream}
+          audioEnabled={media.mediaState.audioEnabled}
+          noiseSuppressionMode={noiseSuppression.mode}
+          noiseSuppressionActive={noiseSuppression.isProcessing}
+          noiseGateOpen={noiseSuppression.gateOpen}
+          onSelectNoiseSuppressionMode={noiseSuppression.setMode}
         />
       </div>
     );
@@ -986,6 +1176,28 @@ export const MeetingRoomPage: React.FC = () => {
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={handleToggleLayout}
+            aria-label={
+              layoutMode === 'gallery' ? 'Switch to spotlight layout' : 'Switch to gallery layout'
+            }
+            title={layoutMode === 'gallery' ? 'Spotlight view (L)' : 'Gallery view (L)'}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#12182B] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#19213A] transition-colors whitespace-nowrap"
+          >
+            {layoutMode === 'gallery' ? (
+              <>
+                <PanelLeft className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">Spotlight</span>
+              </>
+            ) : (
+              <>
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span className="hidden lg:inline">Gallery</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={() => void handleCopyInvite()}
             className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#12182B] px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#19213A] transition-colors whitespace-nowrap"
           >
@@ -1013,6 +1225,16 @@ export const MeetingRoomPage: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => setShortcutsOpen(true)}
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+            className="hidden sm:inline-flex min-h-[36px] items-center rounded-xl border border-white/10 bg-[#12182B] px-2.5 py-1.5 text-slate-200 hover:bg-[#19213A] transition-colors"
+          >
+            <Keyboard className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
             onClick={() => void toggleFullscreen()}
             aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
             className="hidden sm:inline-flex min-h-[36px] items-center rounded-xl border border-white/10 bg-[#12182B] px-2.5 py-1.5 text-slate-200 hover:bg-[#19213A] transition-colors"
@@ -1022,36 +1244,89 @@ export const MeetingRoomPage: React.FC = () => {
         </div>
       </header>
 
-      {/* Main Content Area: Video Grid + Optional Side Panel */}
+      {/* Main Content Area: Video Grid + Reactions Overlay + Optional Side Panel */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        <div className="flex-1 overflow-y-auto p-3 sm:p-5">
-          <div className={`grid h-full w-full gap-3 sm:gap-4 ${gridColsClass}`}>
-            <VideoTile
-              stream={localDisplayStream}
-              name={preferences.displayName}
-              isLocal
-              muted
-              isHost={hostId === userId}
-              audioEnabled={media.mediaState.audioEnabled}
-              videoEnabled={media.mediaState.videoEnabled}
-              screenSharing={media.mediaState.screenSharing}
-              className="min-h-[200px]"
-            />
+        <div className="relative flex-1 overflow-y-auto p-3 sm:p-5">
+          <ReactionsOverlay reactions={reactions} />
+          {(() => {
+            const renderTile = (tileUserId: string, compact = false, extraClass = '') => {
+              if (tileUserId === userId) {
+                return (
+                  <VideoTile
+                    key={userId}
+                    stream={localDisplayStream}
+                    audioLevelStream={noiseSuppression.effectiveStream}
+                    name={preferences.displayName}
+                    isLocal
+                    muted
+                    isHost={hostId === userId}
+                    handRaised={localHandRaised}
+                    pinned={pinnedUserId === userId}
+                    onTogglePin={() => handleTogglePin(userId)}
+                    audioEnabled={media.mediaState.audioEnabled}
+                    videoEnabled={media.mediaState.videoEnabled}
+                    screenSharing={media.mediaState.screenSharing}
+                    compact={compact}
+                    className={extraClass}
+                  />
+                );
+              }
+              const peer = remoteParticipants.find((p) => p.userId === tileUserId);
+              if (!peer) return null;
+              return (
+                <VideoTile
+                  key={peer.userId}
+                  stream={remoteStreams[peer.userId] || null}
+                  name={peer.displayName}
+                  isHost={peer.isHost}
+                  handRaised={Boolean(peer.handRaised)}
+                  pinned={pinnedUserId === peer.userId}
+                  onTogglePin={() => handleTogglePin(peer.userId)}
+                  audioEnabled={peer.mediaState.audioEnabled}
+                  videoEnabled={peer.mediaState.videoEnabled}
+                  screenSharing={peer.mediaState.screenSharing}
+                  audioOutputId={media.selectedAudioOutput}
+                  compact={compact}
+                  className={extraClass}
+                />
+              );
+            };
 
-            {remoteParticipants.map((peer) => (
-              <VideoTile
-                key={peer.userId}
-                stream={remoteStreams[peer.userId] || null}
-                name={peer.displayName}
-                isHost={peer.isHost}
-                audioEnabled={peer.mediaState.audioEnabled}
-                videoEnabled={peer.mediaState.videoEnabled}
-                screenSharing={peer.mediaState.screenSharing}
-                audioOutputId={media.selectedAudioOutput}
-                className="min-h-[200px]"
-              />
-            ))}
-          </div>
+            const allTileIds = [userId, ...remoteParticipants.map((p) => p.userId)];
+
+            if (layoutMode === 'spotlight' && allTileIds.length > 1) {
+              const autoScreenSharer = remoteParticipants.find(
+                (p) => p.mediaState.screenSharing
+              )?.userId;
+              const spotlightId =
+                (pinnedUserId && allTileIds.includes(pinnedUserId) && pinnedUserId) ||
+                autoScreenSharer ||
+                remoteParticipants[0]?.userId ||
+                userId;
+              const filmstripIds = allTileIds.filter((id) => id !== spotlightId);
+
+              return (
+                <div className="flex h-full min-h-0 flex-col gap-3 lg:flex-row lg:gap-4">
+                  <div className="min-h-[260px] flex-1">
+                    {renderTile(spotlightId, false, 'h-full w-full')}
+                  </div>
+                  <div className="flex shrink-0 gap-2.5 overflow-x-auto pb-1 lg:w-60 lg:flex-col lg:overflow-x-hidden lg:overflow-y-auto lg:pb-0">
+                    {filmstripIds.map((id) => (
+                      <div key={id} className="w-40 shrink-0 sm:w-48 lg:w-full">
+                        {renderTile(id, true, 'aspect-video w-full')}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div className={`grid h-full w-full gap-3 sm:gap-4 ${gridColsClass}`}>
+                {allTileIds.map((id) => renderTile(id, false, 'min-h-[200px]'))}
+              </div>
+            );
+          })()}
         </div>
 
         {/* Responsive Side Drawer / Panel */}
@@ -1146,6 +1421,16 @@ export const MeetingRoomPage: React.FC = () => {
             <span className="hidden md:inline">
               {media.mediaState.audioEnabled ? 'Mute' : 'Unmute'}
             </span>
+            {media.mediaState.audioEnabled && (
+              <AudioLevelIndicator
+                level={localMicLevel}
+                active
+                variant="bars"
+                barCount={3}
+                label="Local microphone level"
+                className="ml-0.5"
+              />
+            )}
           </button>
 
           <button
@@ -1190,6 +1475,61 @@ export const MeetingRoomPage: React.FC = () => {
 
           <button
             type="button"
+            onClick={handleToggleHand}
+            aria-label={localHandRaised ? 'Lower hand' : 'Raise hand'}
+            aria-pressed={localHandRaised}
+            title={localHandRaised ? 'Lower hand (H)' : 'Raise hand (H)'}
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+              localHandRaised
+                ? 'border-amber-400/60 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                : 'border-white/10 bg-[#141A2E] text-slate-200 hover:bg-[#1B233D]'
+            }`}
+          >
+            <Hand className="h-4 w-4" />
+            <span className="hidden lg:inline">{localHandRaised ? 'Lower Hand' : 'Raise Hand'}</span>
+          </button>
+
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setReactionsOpen((open) => !open)}
+              aria-label="Send reaction"
+              aria-expanded={reactionsOpen}
+              title="Send emoji reaction"
+              className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                reactionsOpen
+                  ? 'border-indigo-400/60 bg-indigo-500/20 text-indigo-200'
+                  : 'border-white/10 bg-[#141A2E] text-slate-200 hover:bg-[#1B233D]'
+              }`}
+            >
+              <Smile className="h-4 w-4" />
+              <span className="hidden xl:inline">React</span>
+            </button>
+
+            {reactionsOpen && (
+              <div
+                role="menu"
+                aria-label="Choose a reaction"
+                className="absolute bottom-full left-1/2 z-40 mb-2.5 flex -translate-x-1/2 items-center gap-1 rounded-2xl border border-white/15 bg-[#0D1221]/95 p-1.5 shadow-2xl backdrop-blur-md"
+              >
+                {REACTION_CHOICES.map((choice) => (
+                  <button
+                    key={choice.emoji}
+                    type="button"
+                    role="menuitem"
+                    aria-label={choice.label}
+                    onClick={() => handleSendReaction(choice.emoji)}
+                    className="flex h-10 w-10 items-center justify-center rounded-xl text-xl hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 transition-transform hover:scale-110 motion-reduce:hover:scale-100"
+                  >
+                    {choice.emoji}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
             onClick={() => openPanelTab('chat')}
             aria-label="Toggle chat panel"
             className={`relative inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
@@ -1219,11 +1559,39 @@ export const MeetingRoomPage: React.FC = () => {
           >
             <Users className="h-4 w-4" />
             <span className="hidden md:inline">People</span>
+            {raisedHandsCount > 0 && (
+              <span className="inline-flex items-center gap-0.5 font-mono text-[11px] font-semibold text-amber-300">
+                <Hand className="h-3 w-3" />
+                <span>{raisedHandsCount}</span>
+              </span>
+            )}
             {waiting.length > 0 && (
               <span className="font-mono text-[11px] font-semibold text-cyan-300">
                 +{waiting.length}
               </span>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={noiseSuppression.toggleSuppression}
+            aria-label={
+              noiseSuppression.isActive
+                ? 'Disable noise suppression'
+                : 'Enable noise suppression'
+            }
+            aria-pressed={noiseSuppression.isActive}
+            title={`Noise suppression: ${noiseSuppression.mode}`}
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+              noiseSuppression.isActive
+                ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+                : 'border-white/10 bg-[#141A2E] text-slate-300 hover:bg-[#1B233D]'
+            }`}
+          >
+            <AudioLines className="h-4 w-4" />
+            <span className="hidden lg:inline">
+              {noiseSuppression.isActive ? 'Noise Filter' : 'Raw Audio'}
+            </span>
           </button>
 
           <button
@@ -1292,6 +1660,17 @@ export const MeetingRoomPage: React.FC = () => {
         onSelectAudioInput={(id) => void handleSwitchAudio(id)}
         onSelectVideoInput={(id) => void handleSwitchVideo(id)}
         onSelectAudioOutput={media.setAudioOutput}
+        audioLevelStream={noiseSuppression.effectiveStream}
+        audioEnabled={media.mediaState.audioEnabled}
+        noiseSuppressionMode={noiseSuppression.mode}
+        noiseSuppressionActive={noiseSuppression.isProcessing}
+        noiseGateOpen={noiseSuppression.gateOpen}
+        onSelectNoiseSuppressionMode={noiseSuppression.setMode}
+      />
+      <KeyboardShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+        shortcuts={MEETING_SHORTCUTS}
       />
     </div>
   );

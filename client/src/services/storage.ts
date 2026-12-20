@@ -7,6 +7,7 @@ const MAX_HISTORY_ITEMS = 40;
 const defaultPreferences: UserPreferences = {
   displayName: 'Alex Rivera',
   noiseSuppression: true,
+  noiseSuppressionMode: 'balanced',
   echoCancellation: true,
   onboardingDismissed: false,
 };

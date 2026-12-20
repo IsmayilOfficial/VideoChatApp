@@ -20,6 +20,7 @@ import {
 } from '../types/nexora';
 import { PeerEngine } from '../webrtc/PeerEngine';
 import { useMediaDevices } from '../hooks/useMediaDevices';
+import { useNoiseSuppression } from '../hooks/useNoiseSuppression';
 import { useVirtualBackground } from '../hooks/useVirtualBackground';
 
 interface ActiveDirectPeer {
@@ -55,6 +56,7 @@ interface NexoraContextValue {
   directCallDurationSec: number;
   directMedia: ReturnType<typeof useMediaDevices>;
   directBackground: ReturnType<typeof useVirtualBackground>;
+  directNoiseSuppression: ReturnType<typeof useNoiseSuppression>;
   initiateDirectCall: (targetUserId: string) => Promise<void>;
   acceptDirectCall: () => Promise<void>;
   rejectDirectCall: () => void;
@@ -118,8 +120,48 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const directBackground = useVirtualBackground(directMedia.localStream, {
     enabled: directCallPhase !== 'idle',
   });
+  const directNoiseSuppression = useNoiseSuppression(directMedia.localStream, {
+    enabled: directCallPhase !== 'idle',
+    initialMode: preferences.noiseSuppression
+      ? preferences.noiseSuppressionMode || 'balanced'
+      : 'off',
+    audioEnabled: directMedia.mediaState.audioEnabled,
+    onModeChange: (nextMode) => {
+      setPreferences((prev) => {
+        const next = {
+          ...prev,
+          noiseSuppression: nextMode !== 'off',
+          noiseSuppressionMode: nextMode,
+        };
+        savePreferences(next);
+        return next;
+      });
+    },
+  });
   const directEffectiveStreamRef = useRef<MediaStream | null>(null);
   directEffectiveStreamRef.current = directBackground.effectiveStream;
+
+  // Replace outbound WebRTC audio track whenever noise suppression toggles or mic changes
+  const directEffectiveAudioTrack =
+    directNoiseSuppression.effectiveStream?.getAudioTracks()[0] || null;
+  useEffect(() => {
+    if (
+      !peerEngineRef.current ||
+      (directCallPhase !== 'connecting' && directCallPhase !== 'connected')
+    ) {
+      return;
+    }
+    if (!directEffectiveAudioTrack || !directNoiseSuppression.effectiveStream) return;
+    void peerEngineRef.current.replaceTrack(
+      'audio',
+      directEffectiveAudioTrack,
+      directNoiseSuppression.effectiveStream
+    );
+  }, [
+    directCallPhase,
+    directEffectiveAudioTrack,
+    directNoiseSuppression.effectiveStream,
+  ]);
 
   // Replace outbound WebRTC video track whenever processed/raw track changes
   const directEffectiveVideoTrack =
@@ -762,6 +804,7 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         directCallDurationSec,
         directMedia,
         directBackground,
+        directNoiseSuppression,
         initiateDirectCall,
         acceptDirectCall,
         rejectDirectCall,

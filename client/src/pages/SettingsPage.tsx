@@ -1,9 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Camera, Check, Mic, RefreshCw, Shield, Volume2 } from 'lucide-react';
+import { AudioLevelIndicator } from '../components/AudioLevelIndicator';
 import { VideoTile } from '../components/VideoTile';
 import { useNexora } from '../context/NexoraContext';
 import { useAudioLevel } from '../hooks/useAudioLevel';
 import { useMediaDevices } from '../hooks/useMediaDevices';
+import { useNoiseSuppression } from '../hooks/useNoiseSuppression';
+import { NOISE_SUPPRESSION_MODE_LIST } from '../webrtc/AudioNoiseProcessor';
 
 export const SettingsPage: React.FC = () => {
   const { preferences, updatePreferences, userId, iceConfig, socketStatus, pushToast } =
@@ -21,7 +24,23 @@ export const SettingsPage: React.FC = () => {
     echoCancellation: preferences.echoCancellation,
   });
 
-  const { level } = useAudioLevel(previewMedia.localStream, previewMedia.mediaState.audioEnabled);
+  const previewNoise = useNoiseSuppression(previewMedia.localStream, {
+    initialMode: preferences.noiseSuppression
+      ? preferences.noiseSuppressionMode || 'balanced'
+      : 'off',
+    audioEnabled: previewMedia.mediaState.audioEnabled,
+    onModeChange: (nextMode) => {
+      void updatePreferences({
+        noiseSuppression: nextMode !== 'off',
+        noiseSuppressionMode: nextMode,
+      });
+    },
+  });
+
+  const { level, peakLevel, db } = useAudioLevel(
+    previewNoise.effectiveStream,
+    previewMedia.mediaState.audioEnabled
+  );
 
   useEffect(() => {
     setDisplayName(preferences.displayName);
@@ -101,17 +120,38 @@ export const SettingsPage: React.FC = () => {
               />
             </label>
 
-            <label className="flex cursor-pointer items-center justify-between rounded-xl border border-white/10 bg-[#12182B]/70 px-4 py-3">
-              <span className="text-sm text-slate-200">Noise Suppression</span>
-              <input
-                type="checkbox"
-                checked={preferences.noiseSuppression}
-                onChange={(e) =>
-                  void updatePreferences({ noiseSuppression: e.target.checked })
-                }
-                className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-indigo-600"
-              />
-            </label>
+            <div className="rounded-xl border border-white/10 bg-[#12182B]/70 px-4 py-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-sm text-slate-200">Web Audio Noise Suppression</span>
+                <span className="text-xs font-medium text-cyan-300 capitalize">
+                  {previewNoise.mode}
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {NOISE_SUPPRESSION_MODE_LIST.map((profile) => {
+                  const selected = previewNoise.mode === profile.mode;
+                  return (
+                    <button
+                      key={profile.mode}
+                      type="button"
+                      onClick={() => previewNoise.setMode(profile.mode)}
+                      aria-pressed={selected}
+                      className={`min-h-[36px] rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors ${
+                        selected
+                          ? 'border-cyan-400/60 bg-cyan-500/15 text-cyan-200'
+                          : 'border-white/10 bg-[#0D1221] text-slate-300 hover:bg-[#19223B]'
+                      }`}
+                    >
+                      {profile.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-slate-400">
+                {NOISE_SUPPRESSION_MODE_LIST.find((p) => p.mode === previewNoise.mode)
+                  ?.description}
+              </p>
+            </div>
           </div>
 
           <button
@@ -183,6 +223,7 @@ export const SettingsPage: React.FC = () => {
 
         <VideoTile
           stream={previewMedia.localStream}
+          audioLevelStream={previewNoise.effectiveStream}
           name={preferences.displayName}
           isLocal
           muted
@@ -197,17 +238,15 @@ export const SettingsPage: React.FC = () => {
           </p>
         )}
 
-        <div>
-          <div className="mb-1.5 flex items-center justify-between text-xs text-slate-400">
-            <span>Microphone Input Level</span>
-            <span className="font-mono tabular-nums">{Math.round(level * 100)}%</span>
-          </div>
-          <div className="h-2 overflow-hidden rounded-full bg-[#12182B]">
-            <div
-              className="h-full bg-gradient-to-r from-indigo-500 to-cyan-400 transition-[width] duration-75"
-              style={{ width: `${Math.min(100, Math.round(level * 220))}%` }}
-            />
-          </div>
+        <div className="rounded-xl border border-white/5 bg-[#0A0F1D] px-3.5 py-3">
+          <AudioLevelIndicator
+            variant="meter"
+            level={level}
+            peakLevel={peakLevel}
+            active={previewMedia.mediaState.audioEnabled}
+            db={db}
+            label="Microphone Input Level"
+          />
         </div>
 
         <div className="space-y-3">

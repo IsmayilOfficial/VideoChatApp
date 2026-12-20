@@ -41,6 +41,8 @@ export interface SessionInfo {
   expiresAt: number;
 }
 
+export type NoiseSuppressionMode = 'off' | 'light' | 'balanced' | 'aggressive';
+
 export interface UserPreferences {
   userId?: string;
   displayName: string;
@@ -48,6 +50,7 @@ export interface UserPreferences {
   preferredVideoInput?: string;
   preferredAudioOutput?: string;
   noiseSuppression: boolean;
+  noiseSuppressionMode?: NoiseSuppressionMode;
   echoCancellation: boolean;
   onboardingDismissed: boolean;
 }
@@ -81,6 +84,7 @@ export interface RoomParticipant {
   isHost: boolean;
   joinedAt: number;
   mediaState: MediaState;
+  handRaised?: boolean;
 }
 
 export interface WaitingGuest {
@@ -129,5 +133,17 @@ export interface VirtualBackgroundConfig {
   presetId: string | null;
   imageUrl: string | null;
   customImageName: string | null;
+}
+
+export type MeetingLayoutMode = 'gallery' | 'spotlight';
+
+export interface FloatingReaction {
+  id: string;
+  roomId: string;
+  senderId: string;
+  senderName: string;
+  emoji: string;
+  timestamp: number;
+  xPercent: number;
 }
 

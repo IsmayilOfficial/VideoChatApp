@@ -28,6 +28,7 @@ export interface RoomParticipant {
   isHost: boolean;
   joinedAt: number;
   mediaState: MediaState;
+  handRaised?: boolean;
 }
 
 export interface WaitingGuest {

@@ -1,5 +1,7 @@
 import React, { useRef, useState } from 'react';
 import {
+  AudioLines,
+  Keyboard,
   Layers,
   Maximize2,
   Mic,
@@ -14,11 +16,26 @@ import {
   VideoOff,
 } from 'lucide-react';
 import { useNexora } from '../context/NexoraContext';
+import { useAudioLevel } from '../hooks/useAudioLevel';
+import { useCallKeyboardShortcuts } from '../hooks/useCallKeyboardShortcuts';
 import { formatDuration } from '../utils/formatters';
+import { AudioLevelIndicator } from './AudioLevelIndicator';
 import { BackgroundEffectsPanel } from './BackgroundEffectsPanel';
 import { DeviceSettingsPanel } from './DeviceSettingsPanel';
+import {
+  KeyboardShortcutsModal,
+  ShortcutEntry,
+} from './KeyboardShortcutsModal';
 import { NexoraLogo } from './NexoraLogo';
 import { VideoTile } from './VideoTile';
+
+const DIRECT_CALL_SHORTCUTS: ShortcutEntry[] = [
+  { keys: 'M', label: 'Mute / unmute microphone' },
+  { keys: 'V', label: 'Turn camera on / off' },
+  { keys: 'S', label: 'Start / stop screen share' },
+  { keys: 'F', label: 'Toggle fullscreen' },
+  { keys: '?', label: 'Show / hide shortcuts' },
+];
 
 export const DirectCallView: React.FC = () => {
   const {
@@ -31,6 +48,7 @@ export const DirectCallView: React.FC = () => {
     directCallDurationSec,
     directMedia,
     directBackground,
+    directNoiseSuppression,
     endDirectCall,
     toggleDirectScreenShare,
   } = useNexora();
@@ -39,10 +57,13 @@ export const DirectCallView: React.FC = () => {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [effectsOpen, setEffectsOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
-  if (directCallPhase !== 'connecting' && directCallPhase !== 'connected') {
-    return null;
-  }
+  const isCallVisible = directCallPhase === 'connecting' || directCallPhase === 'connected';
+  const { level: localMicLevel } = useAudioLevel(
+    isCallVisible ? directNoiseSuppression.effectiveStream : null,
+    directMedia.mediaState.audioEnabled
+  );
 
   const toggleFullscreen = async () => {
     try {
@@ -57,6 +78,18 @@ export const DirectCallView: React.FC = () => {
       // Ignore fullscreen failure
     }
   };
+
+  useCallKeyboardShortcuts(isCallVisible, {
+    onToggleAudio: directMedia.toggleAudio,
+    onToggleVideo: directMedia.toggleVideo,
+    onToggleScreenShare: () => void toggleDirectScreenShare(),
+    onToggleFullscreen: () => void toggleFullscreen(),
+    onToggleHelp: () => setShortcutsOpen((open) => !open),
+  });
+
+  if (!isCallVisible) {
+    return null;
+  }
 
   const localDisplayStream = directMedia.mediaState.screenSharing
     ? directMedia.screenStream
@@ -107,6 +140,15 @@ export const DirectCallView: React.FC = () => {
           </span>
           <button
             type="button"
+            onClick={() => setShortcutsOpen(true)}
+            aria-label="Keyboard shortcuts"
+            title="Keyboard shortcuts (?)"
+            className="hidden sm:inline-flex rounded-lg p-2 text-slate-300 hover:bg-white/5 hover:text-white transition-colors"
+          >
+            <Keyboard className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
             onClick={() => void toggleFullscreen()}
             aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
             className="rounded-lg p-2 text-slate-300 hover:bg-white/5 hover:text-white transition-colors"
@@ -129,6 +171,7 @@ export const DirectCallView: React.FC = () => {
           />
           <VideoTile
             stream={localDisplayStream}
+            audioLevelStream={directNoiseSuppression.effectiveStream}
             name={preferences.displayName}
             isLocal
             muted
@@ -161,6 +204,16 @@ export const DirectCallView: React.FC = () => {
             <span className="hidden sm:inline">
               {directMedia.mediaState.audioEnabled ? 'Mute' : 'Unmute'}
             </span>
+            {directMedia.mediaState.audioEnabled && (
+              <AudioLevelIndicator
+                level={localMicLevel}
+                active
+                variant="bars"
+                barCount={3}
+                label="Local microphone level"
+                className="ml-0.5"
+              />
+            )}
           </button>
 
           <button
@@ -202,6 +255,28 @@ export const DirectCallView: React.FC = () => {
             )}
             <span className="hidden sm:inline">
               {directMedia.mediaState.screenSharing ? 'Stop Share' : 'Share Screen'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={directNoiseSuppression.toggleSuppression}
+            aria-label={
+              directNoiseSuppression.isActive
+                ? 'Disable noise suppression'
+                : 'Enable noise suppression'
+            }
+            aria-pressed={directNoiseSuppression.isActive}
+            title={`Noise suppression: ${directNoiseSuppression.mode}`}
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+              directNoiseSuppression.isActive
+                ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+                : 'border-white/10 bg-[#141A2E] text-slate-300 hover:bg-[#1B233D]'
+            }`}
+          >
+            <AudioLines className="h-4 w-4" />
+            <span className="hidden md:inline">
+              {directNoiseSuppression.isActive ? 'Noise Filter' : 'Raw Audio'}
             </span>
           </button>
 
@@ -271,6 +346,18 @@ export const DirectCallView: React.FC = () => {
         onSelectAudioInput={(id) => void directMedia.switchAudioInput(id)}
         onSelectVideoInput={(id) => void directMedia.switchVideoInput(id)}
         onSelectAudioOutput={directMedia.setAudioOutput}
+        audioLevelStream={directNoiseSuppression.effectiveStream}
+        audioEnabled={directMedia.mediaState.audioEnabled}
+        noiseSuppressionMode={directNoiseSuppression.mode}
+        noiseSuppressionActive={directNoiseSuppression.isProcessing}
+        noiseGateOpen={directNoiseSuppression.gateOpen}
+        onSelectNoiseSuppressionMode={directNoiseSuppression.setMode}
+      />
+
+      <KeyboardShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+        shortcuts={DIRECT_CALL_SHORTCUTS}
       />
     </div>
   );
