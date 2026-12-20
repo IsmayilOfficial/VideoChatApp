@@ -1,8 +1,10 @@
 import {
+  CloudRecording,
   GeneratedMeetingNotes,
   IceConfiguration,
   RoomSummary,
   SessionInfo,
+  TranscriptEntry,
 } from '../types/nexora';
 
 async function parseJson<T>(res: Response): Promise<T> {
@@ -125,4 +127,66 @@ export async function generateMeetingNotesApi(
       completed: Boolean(item.completed),
     })),
   };
+}
+
+export async function fetchCloudRecordings(roomId?: string): Promise<CloudRecording[]> {
+  const url = roomId ? `/api/recordings?roomId=${encodeURIComponent(roomId)}` : '/api/recordings';
+  const res = await fetch(url);
+  return parseJson<CloudRecording[]>(res);
+}
+
+export async function uploadCloudRecording(
+  payload: {
+    title: string;
+    roomId?: string;
+    durationSec: number;
+    blob: Blob;
+    transcriptEntries?: TranscriptEntry[];
+  },
+  token?: string
+): Promise<CloudRecording> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'video/webm',
+    'x-recording-title': encodeURIComponent(payload.title || 'Meeting Recording'),
+    'x-room-id': payload.roomId || 'general',
+    'x-duration-sec': String(payload.durationSec || 0),
+  };
+
+  if (payload.transcriptEntries && payload.transcriptEntries.length > 0) {
+    headers['x-transcript'] = encodeURIComponent(JSON.stringify(payload.transcriptEntries));
+  }
+
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const res = await fetch('/api/recordings/raw', {
+    method: 'POST',
+    headers,
+    body: payload.blob,
+  });
+
+  return parseJson<CloudRecording>(res);
+}
+
+export async function deleteCloudRecording(id: string): Promise<{ ok: boolean; id: string }> {
+  const res = await fetch(`/api/recordings/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  return parseJson<{ ok: boolean; id: string }>(res);
+}
+
+export function getRecordingStreamUrl(id: string): string {
+  return `/api/recordings/${encodeURIComponent(id)}/stream`;
+}
+
+export function getRecordingDownloadUrl(id: string): string {
+  return `/api/recordings/${encodeURIComponent(id)}/download`;
+}
+
+export function getRecordingTranscriptUrl(
+  id: string,
+  format: 'vtt' | 'srt' | 'txt' | 'json' = 'vtt'
+): string {
+  return `/api/recordings/${encodeURIComponent(id)}/transcript?format=${format}`;
 }

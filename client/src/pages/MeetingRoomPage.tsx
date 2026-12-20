@@ -7,6 +7,7 @@ import {
   Bot,
   Check,
   Circle,
+  Cloud,
   Copy,
   FileText,
   Hand,
@@ -54,6 +55,7 @@ import { ActiveCaptionLine, LiveCaptionsBar } from '../components/LiveCaptionsBa
 import { MeetingNotesPanel } from '../components/MeetingNotesPanel';
 import { MeetingAgendaSidebar } from '../components/MeetingAgendaSidebar';
 import { AiCopilotSidebar } from '../components/AiCopilotSidebar';
+import { CloudRecordingsModal } from '../components/CloudRecordingsModal';
 import { FloatingPipTile } from '../components/FloatingPipTile';
 import { NexoraLogo } from '../components/NexoraLogo';
 import { PasskeySecurityBadge } from '../components/PasskeySecurityBadge';
@@ -226,6 +228,7 @@ export const MeetingRoomPage: React.FC = () => {
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [pipOpen, setPipOpen] = useState(false);
+  const [cloudRecordingsOpen, setCloudRecordingsOpen] = useState(false);
   const [reactionsOpen, setReactionsOpen] = useState(false);
   const [reactions, setReactions] = useState<FloatingReaction[]>([]);
   const [layoutMode, setLayoutMode] = useState<MeetingLayoutMode>('gallery');
@@ -1329,12 +1332,23 @@ export const MeetingRoomPage: React.FC = () => {
 
   const recorder = useCallRecorder({
     sessionTitle: roomSummary?.title || normalizedRoomId || 'NEXORA Meeting',
+    roomId: normalizedRoomId,
+    sessionToken: sessionToken || undefined,
     sources: recordingSources,
+    transcriptEntries,
+    autoUploadToCloud: true,
     onSaved: (filename) => {
       pushToast({
         type: 'success',
         title: 'Recording Downloaded',
         message: `Saved ${filename} to your device.`,
+      });
+    },
+    onCloudUploaded: (rec) => {
+      pushToast({
+        type: 'success',
+        title: 'Cloud Recording Stored',
+        message: `Saved "${rec.title}" with audio transcript attachment.`,
       });
     },
     onError: (message) => {
@@ -2421,6 +2435,17 @@ export const MeetingRoomPage: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => setCloudRecordingsOpen(true)}
+            aria-label="Cloud recordings and transcripts"
+            title="Cloud Recordings & Transcripts"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#12182B] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#19213A] transition-colors whitespace-nowrap"
+          >
+            <Cloud className="h-3.5 w-3.5 text-cyan-300" />
+            <span className="hidden lg:inline">Cloud Rec</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleToggleLayout}
             aria-label={
               layoutMode === 'gallery' ? 'Switch to spotlight layout' : 'Switch to gallery layout'
@@ -3342,6 +3367,11 @@ export const MeetingRoomPage: React.FC = () => {
         currentUserId={userId}
         isAudioEnabled={media.mediaState.audioEnabled}
         isVideoEnabled={media.mediaState.videoEnabled}
+      />
+      <CloudRecordingsModal
+        open={cloudRecordingsOpen}
+        roomId={normalizedRoomId}
+        onClose={() => setCloudRecordingsOpen(false)}
       />
     </div>
   );

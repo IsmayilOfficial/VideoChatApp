@@ -4,13 +4,16 @@ import {
   createRoomSchema,
   createSessionSchema,
   generateMeetingNotesSchema,
+  recordingTranscriptEntrySchema,
   roomIdParamSchema,
+  uploadRecordingJsonSchema,
   verifyRoomSchema,
 } from '../middleware/validation';
 import { getIceConfiguration } from '../services/iceService';
 import { generateMeetingNotes, MeetingNotesError } from '../services/meetingNotesService';
+import { recordingStorageService } from '../services/recordingStorageService';
 import { roomService } from '../services/roomService';
-import { issueSessionToken } from '../services/tokenService';
+import { issueSessionToken, verifySessionToken } from '../services/tokenService';
 
 export function createApiRouter(): Router {
   const router = Router();
@@ -115,6 +118,210 @@ export function createApiRouter(): Router {
         error: err instanceof Error ? err.message : 'Unable to generate meeting notes.',
       });
     }
+  });
+
+  // Helper to extract session if present (optional auth)
+  const extractOptionalSession = (req: import('express').Request) => {
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice('Bearer '.length).trim();
+      return verifySessionToken(token);
+    }
+    return null;
+  };
+
+  // List all cloud recordings
+  router.get('/recordings', (req, res) => {
+    const roomId = typeof req.query.roomId === 'string' ? req.query.roomId : undefined;
+    const recordings = recordingStorageService.listRecordings({ roomId });
+    res.json(recordings);
+  });
+
+  // Upload recording via JSON payload (with base64 WebM)
+  router.post('/recordings', (req, res) => {
+    const session = extractOptionalSession(req);
+    const parsed = uploadRecordingJsonSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid recording payload.' });
+      return;
+    }
+
+    try {
+      const cleanBase64 = parsed.data.videoBase64.replace(/^data:[^;]+;base64,/, '');
+      const buffer = Buffer.from(cleanBase64, 'base64');
+      if (buffer.length === 0) {
+        res.status(400).json({ error: 'Video stream payload is empty.' });
+        return;
+      }
+
+      const uploaderUserId = session?.userId || 'NX-USER-AUTO';
+      const uploaderName = session?.displayName || 'NEXORA Participant';
+
+      const metadata = recordingStorageService.saveRecording({
+        buffer,
+        title: parsed.data.title,
+        roomId: parsed.data.roomId,
+        durationSec: parsed.data.durationSec,
+        mimeType: parsed.data.mimeType,
+        uploaderUserId,
+        uploaderName,
+        transcriptEntries: parsed.data.transcriptEntries,
+      });
+
+      res.status(201).json(metadata);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to store recording.' });
+    }
+  });
+
+  // Upload recording via raw binary stream
+  router.post('/recordings/raw', (req, res) => {
+    const session = extractOptionalSession(req);
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+      res.status(400).json({ error: 'Expected binary WebM video payload in body.' });
+      return;
+    }
+
+    try {
+      const rawTitle =
+        (req.headers['x-recording-title'] as string) ||
+        (req.query.title as string) ||
+        'Meeting Recording';
+      let title = decodeURIComponent(rawTitle);
+      const roomId =
+        (req.headers['x-room-id'] as string) ||
+        (req.query.roomId as string) ||
+        'general';
+      const durationSec = parseInt(
+        (req.headers['x-duration-sec'] as string) ||
+          (req.query.durationSec as string) ||
+          '0',
+        10
+      );
+
+      let transcriptEntries = [];
+      const rawTranscript = req.headers['x-transcript'] as string;
+      if (rawTranscript) {
+        try {
+          const parsedTranscript = JSON.parse(decodeURIComponent(rawTranscript));
+          if (Array.isArray(parsedTranscript)) {
+            transcriptEntries = parsedTranscript;
+          }
+        } catch {
+          // Ignore transcript parse error
+        }
+      }
+
+      const uploaderUserId = session?.userId || 'NX-USER-AUTO';
+      const uploaderName = session?.displayName || 'NEXORA Participant';
+
+      const metadata = recordingStorageService.saveRecording({
+        buffer: req.body,
+        title,
+        roomId,
+        durationSec: isNaN(durationSec) ? 0 : durationSec,
+        mimeType: 'video/webm',
+        uploaderUserId,
+        uploaderName,
+        transcriptEntries,
+      });
+
+      res.status(201).json(metadata);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to store raw recording.' });
+    }
+  });
+
+  // Get recording metadata
+  router.get('/recordings/:id', (req, res) => {
+    const recording = recordingStorageService.getRecording(req.params.id);
+    if (!recording) {
+      res.status(404).json({ error: 'Cloud recording not found.' });
+      return;
+    }
+    res.json(recording);
+  });
+
+  // Stream WebM inline for in-browser playback
+  router.get('/recordings/:id/stream', (req, res) => {
+    const recording = recordingStorageService.getRecording(req.params.id);
+    if (!recording) {
+      res.status(404).json({ error: 'Cloud recording not found.' });
+      return;
+    }
+
+    const filePath = recordingStorageService.getRecordingFilePath(recording.id);
+    res.setHeader('Content-Type', recording.mimeType || 'video/webm');
+    res.setHeader('Content-Disposition', 'inline');
+
+    if (filePath) {
+      res.sendFile(filePath);
+      return;
+    }
+
+    const buffer = recordingStorageService.getRecordingBuffer(recording.id);
+    if (buffer) {
+      res.setHeader('Content-Length', buffer.length);
+      res.end(buffer);
+      return;
+    }
+
+    res.status(404).json({ error: 'Video stream data unavailable.' });
+  });
+
+  // Download WebM video file
+  router.get('/recordings/:id/download', (req, res) => {
+    const recording = recordingStorageService.getRecording(req.params.id);
+    if (!recording) {
+      res.status(404).json({ error: 'Cloud recording not found.' });
+      return;
+    }
+
+    const filePath = recordingStorageService.getRecordingFilePath(recording.id);
+    res.setHeader('Content-Type', recording.mimeType || 'video/webm');
+    res.setHeader('Content-Disposition', `attachment; filename="${recording.filename}"`);
+
+    if (filePath) {
+      res.download(filePath, recording.filename);
+      return;
+    }
+
+    const buffer = recordingStorageService.getRecordingBuffer(recording.id);
+    if (buffer) {
+      res.setHeader('Content-Length', buffer.length);
+      res.end(buffer);
+      return;
+    }
+
+    res.status(404).json({ error: 'Video file data unavailable.' });
+  });
+
+  // Download automatic audio transcript attachment
+  router.get('/recordings/:id/transcript', (req, res) => {
+    const rawFormat = (req.query.format as string) || 'vtt';
+    const format = ['vtt', 'srt', 'txt', 'json'].includes(rawFormat)
+      ? (rawFormat as 'vtt' | 'srt' | 'txt' | 'json')
+      : 'vtt';
+
+    const attachment = recordingStorageService.getTranscriptAttachment(req.params.id, format);
+    if (!attachment) {
+      res.status(404).json({ error: 'Transcript attachment not found for this recording.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', attachment.mimeType);
+    res.setHeader('Content-Disposition', `attachment; filename="${attachment.filename}"`);
+    res.send(attachment.content);
+  });
+
+  // Delete cloud recording
+  router.delete('/recordings/:id', (req, res) => {
+    const success = recordingStorageService.deleteRecording(req.params.id);
+    if (!success) {
+      res.status(404).json({ error: 'Cloud recording not found or already deleted.' });
+      return;
+    }
+    res.json({ ok: true, id: req.params.id });
   });
 
   return router;

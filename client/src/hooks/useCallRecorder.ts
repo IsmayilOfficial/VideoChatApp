@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { uploadCloudRecording } from '../services/api';
+import { CloudRecording, TranscriptEntry } from '../types/nexora';
 
 export interface RecordingParticipantSource {
   id: string;
@@ -9,8 +11,13 @@ export interface RecordingParticipantSource {
 
 interface UseCallRecorderOptions {
   sessionTitle: string;
+  roomId?: string;
+  sessionToken?: string;
   sources: RecordingParticipantSource[];
+  transcriptEntries?: TranscriptEntry[];
+  autoUploadToCloud?: boolean;
   onSaved?: (filename: string) => void;
+  onCloudUploaded?: (recording: CloudRecording) => void;
   onError?: (message: string) => void;
 }
 
@@ -76,8 +83,13 @@ function drawRoundedRect(
 
 export function useCallRecorder({
   sessionTitle,
+  roomId = 'general',
+  sessionToken,
   sources,
+  transcriptEntries = [],
+  autoUploadToCloud = true,
   onSaved,
+  onCloudUploaded,
   onError,
 }: UseCallRecorderOptions) {
   const supported =
@@ -91,11 +103,22 @@ export function useCallRecorder({
 
   const sourcesRef = useRef(sources);
   const titleRef = useRef(sessionTitle);
+  const roomIdRef = useRef(roomId);
+  const sessionTokenRef = useRef(sessionToken);
+  const transcriptEntriesRef = useRef(transcriptEntries);
+  const autoUploadToCloudRef = useRef(autoUploadToCloud);
   const onSavedRef = useRef(onSaved);
+  const onCloudUploadedRef = useRef(onCloudUploaded);
   const onErrorRef = useRef(onError);
+
   sourcesRef.current = sources;
   titleRef.current = sessionTitle;
+  roomIdRef.current = roomId;
+  sessionTokenRef.current = sessionToken;
+  transcriptEntriesRef.current = transcriptEntries;
+  autoUploadToCloudRef.current = autoUploadToCloud;
   onSavedRef.current = onSaved;
+  onCloudUploadedRef.current = onCloudUploaded;
   onErrorRef.current = onError;
 
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -416,6 +439,26 @@ export function useCallRecorder({
         anchor.remove();
         window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
         onSavedRef.current?.(filename);
+
+        if (autoUploadToCloudRef.current) {
+          const recDuration = Math.max(1, Math.floor((Date.now() - startedAtRef.current) / 1000));
+          void uploadCloudRecording(
+            {
+              title: titleRef.current,
+              roomId: roomIdRef.current,
+              durationSec: recDuration,
+              blob,
+              transcriptEntries: transcriptEntriesRef.current,
+            },
+            sessionTokenRef.current
+          )
+            .then((cloudRec) => {
+              onCloudUploadedRef.current?.(cloudRec);
+            })
+            .catch((err) => {
+              console.warn('[NEXORA] Auto cloud recording upload skipped or failed:', err);
+            });
+        }
       };
 
       recorder.onerror = () => {

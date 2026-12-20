@@ -394,4 +394,22 @@ export const roomBreakoutBroadcastSchema = z.object({
   message: z.string().trim().min(1).max(300),
 });
 
+export const recordingTranscriptEntrySchema = z.object({
+  id: z.string().max(80),
+  senderId: z.string().max(80),
+  senderName: z.string().trim().max(80),
+  text: z.string().trim().max(2000),
+  timestamp: z.number().int().positive(),
+  language: z.string().max(16).optional().nullable(),
+});
+
+export const uploadRecordingJsonSchema = z.object({
+  title: z.string().trim().min(1, 'Title is required').max(120),
+  roomId: roomIdParamSchema.optional().default('general'),
+  durationSec: z.number().int().nonnegative().max(86400).optional().default(0),
+  mimeType: z.string().max(80).optional().default('video/webm'),
+  videoBase64: z.string().min(1, 'Video data is required'),
+  transcriptEntries: z.array(recordingTranscriptEntrySchema).optional().default([]),
+});
+
 

@@ -220,3 +220,30 @@ export interface DirectCallRecord {
   acceptedAt?: number;
   timeoutHandle?: NodeJS.Timeout;
 }
+
+export interface RecordingTranscriptEntry {
+  id: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  timestamp: number;
+  language?: string | null;
+}
+
+export interface StoredRecordingMetadata {
+  id: string;
+  roomId: string;
+  title: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  durationSec: number;
+  createdAt: number;
+  uploaderUserId: string;
+  uploaderName: string;
+  transcriptEntries: RecordingTranscriptEntry[];
+  hasTranscript: boolean;
+  streamUrl: string;
+  downloadUrl: string;
+  transcriptDownloadUrl: string;
+}

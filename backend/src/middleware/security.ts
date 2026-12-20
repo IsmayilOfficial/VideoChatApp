@@ -58,8 +58,15 @@ export function createCorsMiddleware() {
           callback(new Error('Origin not allowed by CORS policy'));
         }
       },
-      methods: ['GET', 'POST', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization'],
+      methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+      allowedHeaders: [
+        'Content-Type',
+        'Authorization',
+        'x-recording-title',
+        'x-room-id',
+        'x-duration-sec',
+        'x-transcript',
+      ],
       credentials: false,
     });
     middleware(req, res, next);

@@ -21,7 +21,14 @@ export function createApp(): {
 
   app.use(securityHeaders);
   app.use(createCorsMiddleware());
-  app.use(express.json({ limit: '512kb' }));
+  app.use(
+    '/api/recordings/raw',
+    express.raw({
+      type: ['video/webm', 'application/octet-stream', 'video/*'],
+      limit: '100mb',
+    })
+  );
+  app.use(express.json({ limit: '60mb' }));
 
   app.use('/api', apiRateLimiter, createApiRouter());
   app.use(errorHandler);

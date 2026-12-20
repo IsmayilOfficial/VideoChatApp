@@ -306,6 +306,24 @@ export interface SavedMeetingRecord {
   notes: GeneratedMeetingNotes | null;
 }
 
+export interface CloudRecording {
+  id: string;
+  roomId: string;
+  title: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+  durationSec: number;
+  createdAt: number;
+  uploaderUserId: string;
+  uploaderName: string;
+  transcriptEntries: TranscriptEntry[];
+  hasTranscript: boolean;
+  streamUrl: string;
+  downloadUrl: string;
+  transcriptDownloadUrl: string;
+}
+
 export type PresenceStatus = 'online' | 'in_call' | 'offline';
 
 export interface PresenceInfo {

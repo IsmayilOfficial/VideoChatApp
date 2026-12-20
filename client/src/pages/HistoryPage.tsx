@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Clock,
+  Cloud,
   FileText,
   Phone,
   PhoneIncoming,
@@ -11,6 +12,7 @@ import {
   Video,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { CloudRecordingsModal } from '../components/CloudRecordingsModal';
 import { HistoryNotesModal } from '../components/HistoryNotesModal';
 import { useNexora } from '../context/NexoraContext';
 import { formatDuration, formatRelativeDate } from '../utils/formatters';
@@ -32,6 +34,7 @@ export const HistoryPage: React.FC = () => {
   const [filter, setFilter] = useState<HistoryFilter>('all');
   const [query, setQuery] = useState('');
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
+  const [cloudRecordingsOpen, setCloudRecordingsOpen] = useState(false);
 
   const selectedRecord = selectedRecordId ? savedRecords[selectedRecordId] || null : null;
 
@@ -70,16 +73,27 @@ export const HistoryPage: React.FC = () => {
             </p>
           </div>
 
-          {history.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={clearHistory}
-              className="inline-flex min-h-[38px] items-center gap-1.5 self-start rounded-xl border border-rose-500/25 bg-rose-500/10 px-3.5 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 sm:self-center transition-colors whitespace-nowrap"
+              onClick={() => setCloudRecordingsOpen(true)}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-400/40 bg-cyan-600/20 px-3.5 py-1.5 text-xs font-medium text-cyan-100 hover:bg-cyan-600/30 transition-colors whitespace-nowrap"
             >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span>Clear History</span>
+              <Cloud className="h-3.5 w-3.5 text-cyan-300" />
+              <span>Cloud Recordings</span>
             </button>
-          )}
+
+            {history.length > 0 && (
+              <button
+                type="button"
+                onClick={clearHistory}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3.5 py-1.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 transition-colors whitespace-nowrap"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Clear History</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Search and Segmented Filter */}
