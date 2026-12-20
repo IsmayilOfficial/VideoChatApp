@@ -1,7 +1,9 @@
+import crypto from 'crypto';
 import { Server, Socket } from 'socket.io';
 import {
   callIdSchema,
   callInitiateSchema,
+  callTranscriptSchema,
   chatSendSchema,
   roomHandSchema,
   roomHostActionSchema,
@@ -10,6 +12,7 @@ import {
   roomLockSchema,
   roomMediaUpdateSchema,
   roomReactionSchema,
+  roomTranscriptSchema,
   webrtcIceSchema,
   webrtcSdpSchema,
 } from '../middleware/validation';
@@ -338,6 +341,7 @@ export function registerSocketHandlers(io: Server): void {
         participants: roomService.serializeParticipants(room),
         waiting: participant.isHost ? roomService.serializeWaiting(room) : [],
         messages: room.messages,
+        transcript: room.transcript,
       });
     });
 
@@ -366,6 +370,7 @@ export function registerSocketHandlers(io: Server): void {
         hostId: room.hostId,
         participants: roomService.serializeParticipants(room),
         messages: room.messages,
+        transcript: room.transcript,
       });
 
       socket.to(`room:${room.id}`).emit('room:participant-joined', {
@@ -575,6 +580,60 @@ export function registerSocketHandlers(io: Server): void {
 
       io.to(`room:${parsed.data.roomId}`).emit('chat:message', message);
       ack?.({ ok: true, message });
+    });
+
+    // Live Speech-to-Text Transcript Relay (Rooms & 1:1 Calls)
+    socket.on('room:transcript', (payload) => {
+      if (!checkRateLimit(socket)) return;
+      const parsed = roomTranscriptSchema.safeParse(payload);
+      if (!parsed.success) return;
+
+      const entry = roomService.addTranscriptEntry(
+        parsed.data.roomId,
+        userId,
+        parsed.data.text,
+        parsed.data.isFinal,
+        parsed.data.language
+      );
+      if (!entry) return;
+
+      if (entry.isFinal) {
+        io.to(`room:${parsed.data.roomId}`).emit('room:transcript', entry);
+      } else {
+        socket.to(`room:${parsed.data.roomId}`).emit('room:transcript', entry);
+      }
+    });
+
+    socket.on('call:transcript', (payload) => {
+      if (!checkRateLimit(socket)) return;
+      const parsed = callTranscriptSchema.safeParse(payload);
+      if (!parsed.success) return;
+
+      const { callId, targetUserId, text, isFinal, language } = parsed.data;
+      if (!callService.canRelayCallSignal(callId, userId, targetUserId)) return;
+
+      const cleanText = text
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+        .trim()
+        .slice(0, 1000);
+      if (!cleanText) return;
+
+      const cleanLang = language
+        ? language.replace(/[^a-zA-Z0-9-]/g, '').slice(0, 16)
+        : undefined;
+
+      const entry = {
+        id: crypto.randomUUID(),
+        callId,
+        senderId: userId,
+        senderName: displayName,
+        text: cleanText,
+        isFinal,
+        language: cleanLang || undefined,
+        timestamp: Date.now(),
+      };
+
+      emitToUser(targetUserId, 'call:transcript', entry);
     });
 
     // Clean Scoped Disconnect Handling

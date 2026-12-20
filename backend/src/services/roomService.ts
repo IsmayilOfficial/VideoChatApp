@@ -5,12 +5,14 @@ import {
   Room,
   RoomParticipant,
   RoomPublicSummary,
+  TranscriptEntry,
   WaitingGuest,
 } from '../types/signaling';
 import { hashRoomPasscode, sanitizeDisplayName, verifyRoomPasscode } from './tokenService';
 
 const ROOM_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
 const MAX_ROOM_MESSAGES = 200;
+const MAX_ROOM_TRANSCRIPTS = 500;
 
 function generateRoomCode(): string {
   const bytes = crypto.randomBytes(9);
@@ -54,6 +56,7 @@ export class RoomService {
       participants: new Map(),
       waiting: new Map(),
       messages: [],
+      transcript: [],
     };
 
     this.rooms.set(id, room);
@@ -262,6 +265,48 @@ export class RoomService {
       room.messages.shift();
     }
     return msg;
+  }
+
+  addTranscriptEntry(
+    roomId: string,
+    senderId: string,
+    text: string,
+    isFinal: boolean,
+    language?: string
+  ): TranscriptEntry | null {
+    const room = this.getRoom(roomId);
+    if (!room) return null;
+    const participant = room.participants.get(senderId);
+    if (!participant) return null;
+
+    const cleanText = text
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+      .trim()
+      .slice(0, 1000);
+    if (!cleanText) return null;
+
+    const cleanLang = language
+      ? language.replace(/[^a-zA-Z0-9-]/g, '').slice(0, 16)
+      : undefined;
+
+    const entry: TranscriptEntry = {
+      id: crypto.randomUUID(),
+      roomId: room.id,
+      senderId: participant.userId,
+      senderName: participant.displayName,
+      text: cleanText,
+      isFinal,
+      language: cleanLang || undefined,
+      timestamp: Date.now(),
+    };
+
+    if (isFinal) {
+      room.transcript.push(entry);
+      if (room.transcript.length > MAX_ROOM_TRANSCRIPTS) {
+        room.transcript.shift();
+      }
+    }
+    return entry;
   }
 
   leaveRoom(roomId: string, userId: string): {

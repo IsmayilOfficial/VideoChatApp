@@ -23,6 +23,7 @@ import {
   Share2,
   Signal,
   Smile,
+  Subtitles,
   Users,
   Video,
   VideoOff,
@@ -35,6 +36,7 @@ import {
   KeyboardShortcutsModal,
   ShortcutEntry,
 } from '../components/KeyboardShortcutsModal';
+import { ActiveCaptionLine, LiveCaptionsBar } from '../components/LiveCaptionsBar';
 import { NexoraLogo } from '../components/NexoraLogo';
 import {
   REACTION_CHOICES,
@@ -42,12 +44,14 @@ import {
 } from '../components/ReactionsOverlay';
 import { RoomChatPanel } from '../components/RoomChatPanel';
 import { RoomParticipantsPanel } from '../components/RoomParticipantsPanel';
+import { InterimCaptionItem, TranscriptPanel } from '../components/TranscriptPanel';
 import { VideoTile } from '../components/VideoTile';
 import { useNexora } from '../context/NexoraContext';
 import { useAudioLevel } from '../hooks/useAudioLevel';
 import { useCallKeyboardShortcuts } from '../hooks/useCallKeyboardShortcuts';
 import { useMediaDevices } from '../hooks/useMediaDevices';
 import { useNoiseSuppression } from '../hooks/useNoiseSuppression';
+import { useSpeechTranscription } from '../hooks/useSpeechTranscription';
 import { useVirtualBackground } from '../hooks/useVirtualBackground';
 import { getRoomSummary, verifyRoomPasscode } from '../services/api';
 import {
@@ -57,6 +61,7 @@ import {
   MeetingLayoutMode,
   RoomParticipant,
   RoomSummary,
+  TranscriptEntry,
   WaitingGuest,
 } from '../types/nexora';
 import { copyTextToClipboard, formatDuration } from '../utils/formatters';
@@ -70,12 +75,13 @@ const MEETING_SHORTCUTS: ShortcutEntry[] = [
   { keys: 'C', label: 'Toggle live chat panel' },
   { keys: 'P', label: 'Toggle participants panel' },
   { keys: 'L', label: 'Switch gallery / spotlight layout' },
+  { keys: 'T', label: 'Toggle live transcript panel' },
   { keys: 'F', label: 'Toggle fullscreen' },
   { keys: '?', label: 'Show / hide shortcuts' },
 ];
 
 type RoomStage = 'loading' | 'error' | 'prejoin' | 'waiting' | 'active';
-type SideTab = 'chat' | 'participants';
+type SideTab = 'chat' | 'participants' | 'transcript';
 
 export const MeetingRoomPage: React.FC = () => {
   const { roomId = '' } = useParams<{ roomId: string }>();
@@ -134,6 +140,13 @@ export const MeetingRoomPage: React.FC = () => {
   const [participants, setParticipants] = useState<RoomParticipant[]>([]);
   const [waiting, setWaiting] = useState<WaitingGuest[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [transcriptEntries, setTranscriptEntries] = useState<TranscriptEntry[]>([]);
+  const [remoteInterims, setRemoteInterims] = useState<
+    Record<string, InterimCaptionItem & { expiresAt: number }>
+  >({});
+  const [captionsVisible, setCaptionsVisible] = useState(false);
+  const [recentFinalCaption, setRecentFinalCaption] = useState<ActiveCaptionLine | null>(null);
+  const recentCaptionTimerRef = useRef<number | null>(null);
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
   const [peerQualities, setPeerQualities] = useState<Record<string, ConnectionQualityMetrics>>({});
 
@@ -208,6 +221,69 @@ export const MeetingRoomPage: React.FC = () => {
     media.mediaState.screenSharing,
     stage,
   ]);
+
+  const showFinalCaptionBanner = useCallback((line: ActiveCaptionLine) => {
+    setRecentFinalCaption(line);
+    if (recentCaptionTimerRef.current !== null) {
+      window.clearTimeout(recentCaptionTimerRef.current);
+    }
+    recentCaptionTimerRef.current = window.setTimeout(() => {
+      setRecentFinalCaption(null);
+      recentCaptionTimerRef.current = null;
+    }, 6000);
+  }, []);
+
+  const transcription = useSpeechTranscription({
+    active: stage === 'active',
+    audioEnabled: media.mediaState.audioEnabled,
+    onFinalTranscript: (text, language) => {
+      if (!socket || stageRef.current !== 'active') return;
+      socket.emit('room:transcript', {
+        roomId: normalizedRoomId,
+        text,
+        isFinal: true,
+        language,
+      });
+    },
+    onInterimTranscript: (text, language) => {
+      if (!socket || stageRef.current !== 'active' || !text.trim()) return;
+      socket.emit('room:transcript', {
+        roomId: normalizedRoomId,
+        text,
+        isFinal: false,
+        language,
+      });
+    },
+  });
+
+  useEffect(() => {
+    return () => {
+      if (recentCaptionTimerRef.current !== null) {
+        window.clearTimeout(recentCaptionTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const keys = Object.keys(remoteInterims);
+    if (keys.length === 0) return;
+    const interval = window.setInterval(() => {
+      const now = Date.now();
+      setRemoteInterims((prev) => {
+        let changed = false;
+        const next: typeof prev = {};
+        for (const [id, item] of Object.entries(prev)) {
+          if (item.expiresAt > now) {
+            next[id] = item;
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [remoteInterims]);
 
   const cleanupPeers = useCallback(() => {
     for (const engine of peerEnginesRef.current.values()) {
@@ -336,6 +412,7 @@ export const MeetingRoomPage: React.FC = () => {
       hostId: string;
       participants: RoomParticipant[];
       messages: ChatMessage[];
+      transcript?: TranscriptEntry[];
     }) => {
       if (payload.roomId !== normalizedRoomId) return;
       joinedAtRef.current = Date.now();
@@ -343,6 +420,7 @@ export const MeetingRoomPage: React.FC = () => {
       setHostId(payload.hostId);
       setParticipants(payload.participants);
       setMessages(payload.messages);
+      setTranscriptEntries(payload.transcript || []);
       setStage('active');
 
       const outgoingStream = getOutgoingStream();
@@ -391,6 +469,12 @@ export const MeetingRoomPage: React.FC = () => {
         return next;
       });
       setPeerQualities((prev) => {
+        const next = { ...prev };
+        delete next[payload.userId];
+        return next;
+      });
+      setRemoteInterims((prev) => {
+        if (!prev[payload.userId]) return prev;
         const next = { ...prev };
         delete next[payload.userId];
         return next;
@@ -530,6 +614,38 @@ export const MeetingRoomPage: React.FC = () => {
       }, 3300);
     };
 
+    const handleRoomTranscript = (entry: TranscriptEntry) => {
+      if (entry.roomId !== normalizedRoomId) return;
+      if (entry.isFinal) {
+        setTranscriptEntries((prev) => {
+          if (prev.some((item) => item.id === entry.id)) return prev;
+          return [...prev.slice(-499), entry];
+        });
+        setRemoteInterims((prev) => {
+          if (!prev[entry.senderId]) return prev;
+          const next = { ...prev };
+          delete next[entry.senderId];
+          return next;
+        });
+        showFinalCaptionBanner({
+          speakerName: entry.senderId === userId ? 'You' : entry.senderName,
+          text: entry.text,
+          isInterim: false,
+          isSelf: entry.senderId === userId,
+        });
+      } else if (entry.senderId !== userId) {
+        setRemoteInterims((prev) => ({
+          ...prev,
+          [entry.senderId]: {
+            senderId: entry.senderId,
+            senderName: entry.senderName,
+            text: entry.text,
+            expiresAt: Date.now() + 4000,
+          },
+        }));
+      }
+    };
+
     socket.on('room:admitted', handleAdmitted);
     socket.on('room:denied', handleDenied);
     socket.on('room:participant-joined', handleParticipantJoined);
@@ -543,6 +659,7 @@ export const MeetingRoomPage: React.FC = () => {
     socket.on('room:kicked', handleKicked);
     socket.on('room:ended', handleEnded);
     socket.on('chat:message', handleChatMessage);
+    socket.on('room:transcript', handleRoomTranscript);
     socket.on('webrtc:offer', handleOffer);
     socket.on('webrtc:answer', handleAnswer);
     socket.on('webrtc:ice-candidate', handleIce);
@@ -561,6 +678,7 @@ export const MeetingRoomPage: React.FC = () => {
       socket.off('room:kicked', handleKicked);
       socket.off('room:ended', handleEnded);
       socket.off('chat:message', handleChatMessage);
+      socket.off('room:transcript', handleRoomTranscript);
       socket.off('webrtc:offer', handleOffer);
       socket.off('webrtc:answer', handleAnswer);
       socket.off('webrtc:ice-candidate', handleIce);
@@ -573,6 +691,7 @@ export const MeetingRoomPage: React.FC = () => {
     navigate,
     normalizedRoomId,
     pushToast,
+    showFinalCaptionBanner,
     socket,
     userId,
   ]);
@@ -610,6 +729,7 @@ export const MeetingRoomPage: React.FC = () => {
           participants?: RoomParticipant[];
           waiting?: WaitingGuest[];
           messages?: ChatMessage[];
+          transcript?: TranscriptEntry[];
         }) => {
           setJoining(false);
           if (!res?.ok) {
@@ -632,6 +752,7 @@ export const MeetingRoomPage: React.FC = () => {
           setParticipants(res.participants || []);
           setWaiting(res.waiting || []);
           setMessages(res.messages || []);
+          setTranscriptEntries(res.transcript || []);
           setStage('active');
 
           const outgoingStream = getOutgoingStream();
@@ -837,6 +958,44 @@ export const MeetingRoomPage: React.FC = () => {
     setLayoutMode((prev) => (prev === 'gallery' ? 'spotlight' : 'gallery'));
   };
 
+  const handleToggleCaptions = () => {
+    setCaptionsVisible((prev) => {
+      const next = !prev;
+      if (transcription.supported) {
+        transcription.setEnabled(next);
+      }
+      if (next && !sidePanelOpen) {
+        openPanelTab('transcript');
+      }
+      return next;
+    });
+  };
+
+  const handleToggleTranscriptionInPanel = () => {
+    const next = !transcription.enabled;
+    transcription.setEnabled(next);
+    if (next) {
+      setCaptionsVisible(true);
+    }
+  };
+
+  const remoteInterimList = Object.values(remoteInterims);
+  const activeCaption: ActiveCaptionLine | null = transcription.interimText.trim()
+    ? {
+        speakerName: 'You',
+        text: transcription.interimText.trim(),
+        isInterim: true,
+        isSelf: true,
+      }
+    : remoteInterimList.length > 0
+    ? {
+        speakerName: remoteInterimList[remoteInterimList.length - 1].senderName,
+        text: remoteInterimList[remoteInterimList.length - 1].text,
+        isInterim: true,
+        isSelf: false,
+      }
+    : recentFinalCaption;
+
   useCallKeyboardShortcuts(stage === 'active', {
     onToggleAudio: handleToggleAudio,
     onToggleVideo: handleToggleVideo,
@@ -844,6 +1003,7 @@ export const MeetingRoomPage: React.FC = () => {
     onToggleHand: handleToggleHand,
     onToggleChat: () => openPanelTab('chat'),
     onToggleParticipants: () => openPanelTab('participants'),
+    onToggleTranscript: () => openPanelTab('transcript'),
     onToggleLayout: handleToggleLayout,
     onToggleFullscreen: () => void toggleFullscreen(),
     onToggleHelp: () => setShortcutsOpen((open) => !open),
@@ -1246,93 +1406,100 @@ export const MeetingRoomPage: React.FC = () => {
 
       {/* Main Content Area: Video Grid + Reactions Overlay + Optional Side Panel */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        <div className="relative flex-1 overflow-y-auto p-3 sm:p-5">
-          <ReactionsOverlay reactions={reactions} />
-          {(() => {
-            const renderTile = (tileUserId: string, compact = false, extraClass = '') => {
-              if (tileUserId === userId) {
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="relative flex-1 overflow-y-auto p-3 sm:p-5">
+            <ReactionsOverlay reactions={reactions} />
+            {(() => {
+              const renderTile = (tileUserId: string, compact = false, extraClass = '') => {
+                if (tileUserId === userId) {
+                  return (
+                    <VideoTile
+                      key={userId}
+                      stream={localDisplayStream}
+                      audioLevelStream={noiseSuppression.effectiveStream}
+                      name={preferences.displayName}
+                      isLocal
+                      muted
+                      isHost={hostId === userId}
+                      handRaised={localHandRaised}
+                      pinned={pinnedUserId === userId}
+                      onTogglePin={() => handleTogglePin(userId)}
+                      audioEnabled={media.mediaState.audioEnabled}
+                      videoEnabled={media.mediaState.videoEnabled}
+                      screenSharing={media.mediaState.screenSharing}
+                      compact={compact}
+                      className={extraClass}
+                    />
+                  );
+                }
+                const peer = remoteParticipants.find((p) => p.userId === tileUserId);
+                if (!peer) return null;
                 return (
                   <VideoTile
-                    key={userId}
-                    stream={localDisplayStream}
-                    audioLevelStream={noiseSuppression.effectiveStream}
-                    name={preferences.displayName}
-                    isLocal
-                    muted
-                    isHost={hostId === userId}
-                    handRaised={localHandRaised}
-                    pinned={pinnedUserId === userId}
-                    onTogglePin={() => handleTogglePin(userId)}
-                    audioEnabled={media.mediaState.audioEnabled}
-                    videoEnabled={media.mediaState.videoEnabled}
-                    screenSharing={media.mediaState.screenSharing}
+                    key={peer.userId}
+                    stream={remoteStreams[peer.userId] || null}
+                    name={peer.displayName}
+                    isHost={peer.isHost}
+                    handRaised={Boolean(peer.handRaised)}
+                    pinned={pinnedUserId === peer.userId}
+                    onTogglePin={() => handleTogglePin(peer.userId)}
+                    audioEnabled={peer.mediaState.audioEnabled}
+                    videoEnabled={peer.mediaState.videoEnabled}
+                    screenSharing={peer.mediaState.screenSharing}
+                    audioOutputId={media.selectedAudioOutput}
                     compact={compact}
                     className={extraClass}
                   />
                 );
+              };
+
+              const allTileIds = [userId, ...remoteParticipants.map((p) => p.userId)];
+
+              if (layoutMode === 'spotlight' && allTileIds.length > 1) {
+                const autoScreenSharer = remoteParticipants.find(
+                  (p) => p.mediaState.screenSharing
+                )?.userId;
+                const spotlightId =
+                  (pinnedUserId && allTileIds.includes(pinnedUserId) && pinnedUserId) ||
+                  autoScreenSharer ||
+                  remoteParticipants[0]?.userId ||
+                  userId;
+                const filmstripIds = allTileIds.filter((id) => id !== spotlightId);
+
+                return (
+                  <div className="flex h-full min-h-0 flex-col gap-3 lg:flex-row lg:gap-4">
+                    <div className="min-h-[260px] flex-1">
+                      {renderTile(spotlightId, false, 'h-full w-full')}
+                    </div>
+                    <div className="flex shrink-0 gap-2.5 overflow-x-auto pb-1 lg:w-60 lg:flex-col lg:overflow-x-hidden lg:overflow-y-auto lg:pb-0">
+                      {filmstripIds.map((id) => (
+                        <div key={id} className="w-40 shrink-0 sm:w-48 lg:w-full">
+                          {renderTile(id, true, 'aspect-video w-full')}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
               }
-              const peer = remoteParticipants.find((p) => p.userId === tileUserId);
-              if (!peer) return null;
-              return (
-                <VideoTile
-                  key={peer.userId}
-                  stream={remoteStreams[peer.userId] || null}
-                  name={peer.displayName}
-                  isHost={peer.isHost}
-                  handRaised={Boolean(peer.handRaised)}
-                  pinned={pinnedUserId === peer.userId}
-                  onTogglePin={() => handleTogglePin(peer.userId)}
-                  audioEnabled={peer.mediaState.audioEnabled}
-                  videoEnabled={peer.mediaState.videoEnabled}
-                  screenSharing={peer.mediaState.screenSharing}
-                  audioOutputId={media.selectedAudioOutput}
-                  compact={compact}
-                  className={extraClass}
-                />
-              );
-            };
-
-            const allTileIds = [userId, ...remoteParticipants.map((p) => p.userId)];
-
-            if (layoutMode === 'spotlight' && allTileIds.length > 1) {
-              const autoScreenSharer = remoteParticipants.find(
-                (p) => p.mediaState.screenSharing
-              )?.userId;
-              const spotlightId =
-                (pinnedUserId && allTileIds.includes(pinnedUserId) && pinnedUserId) ||
-                autoScreenSharer ||
-                remoteParticipants[0]?.userId ||
-                userId;
-              const filmstripIds = allTileIds.filter((id) => id !== spotlightId);
 
               return (
-                <div className="flex h-full min-h-0 flex-col gap-3 lg:flex-row lg:gap-4">
-                  <div className="min-h-[260px] flex-1">
-                    {renderTile(spotlightId, false, 'h-full w-full')}
-                  </div>
-                  <div className="flex shrink-0 gap-2.5 overflow-x-auto pb-1 lg:w-60 lg:flex-col lg:overflow-x-hidden lg:overflow-y-auto lg:pb-0">
-                    {filmstripIds.map((id) => (
-                      <div key={id} className="w-40 shrink-0 sm:w-48 lg:w-full">
-                        {renderTile(id, true, 'aspect-video w-full')}
-                      </div>
-                    ))}
-                  </div>
+                <div className={`grid h-full w-full gap-3 sm:gap-4 ${gridColsClass}`}>
+                  {allTileIds.map((id) => renderTile(id, false, 'min-h-[200px]'))}
                 </div>
               );
-            }
-
-            return (
-              <div className={`grid h-full w-full gap-3 sm:gap-4 ${gridColsClass}`}>
-                {allTileIds.map((id) => renderTile(id, false, 'min-h-[200px]'))}
-              </div>
-            );
-          })()}
+            })()}
+          </div>
+          <LiveCaptionsBar
+            visible={captionsVisible}
+            caption={activeCaption}
+            listening={transcription.listening && media.mediaState.audioEnabled}
+          />
         </div>
 
         {/* Responsive Side Drawer / Panel */}
         {sidePanelOpen && (
           <aside className="fixed inset-y-14 right-0 z-30 flex w-full max-w-xs flex-col border-l border-white/10 bg-[#0B0F1A] shadow-2xl sm:w-80 lg:static lg:inset-auto">
-            <div className="grid grid-cols-2 border-b border-white/10 p-1.5">
+            <div className="grid grid-cols-3 gap-1 border-b border-white/10 p-1.5">
               <button
                 type="button"
                 onClick={() => openPanelTab('chat')}
@@ -1355,6 +1522,17 @@ export const MeetingRoomPage: React.FC = () => {
               >
                 People ({participants.length})
               </button>
+              <button
+                type="button"
+                onClick={() => openPanelTab('transcript')}
+                className={`rounded-lg py-1.5 text-xs font-medium transition-colors ${
+                  activeTab === 'transcript'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                Transcript
+              </button>
             </div>
 
             <div className="min-h-0 flex-1">
@@ -1365,7 +1543,7 @@ export const MeetingRoomPage: React.FC = () => {
                   onSendMessage={handleSendMessage}
                   onClose={() => setSidePanelOpen(false)}
                 />
-              ) : (
+              ) : activeTab === 'participants' ? (
                 <RoomParticipantsPanel
                   participants={participants}
                   waiting={waiting}
@@ -1393,6 +1571,32 @@ export const MeetingRoomPage: React.FC = () => {
                   onEndMeetingForAll={() =>
                     socket?.emit('room:end-all', { roomId: normalizedRoomId })
                   }
+                />
+              ) : (
+                <TranscriptPanel
+                  entries={transcriptEntries}
+                  currentUserId={userId}
+                  sessionTitle={roomSummary?.title || `NEXORA Room ${normalizedRoomId}`}
+                  sessionStartedAt={joinedAtRef.current || undefined}
+                  supported={transcription.supported}
+                  enabled={transcription.enabled}
+                  listening={transcription.listening}
+                  audioEnabled={media.mediaState.audioEnabled}
+                  language={transcription.language}
+                  error={transcription.error}
+                  localInterimText={transcription.interimText}
+                  remoteInterims={remoteInterimList}
+                  onToggleTranscription={handleToggleTranscriptionInPanel}
+                  onChangeLanguage={transcription.setLanguage}
+                  onClearEntries={() => setTranscriptEntries([])}
+                  onExported={(format) =>
+                    pushToast({
+                      type: 'success',
+                      title: 'Transcript Exported',
+                      message: `Downloaded transcript as .${format.toUpperCase()}.`,
+                    })
+                  }
+                  onClose={() => setSidePanelOpen(false)}
                 />
               )}
             </div>
@@ -1570,6 +1774,22 @@ export const MeetingRoomPage: React.FC = () => {
                 +{waiting.length}
               </span>
             )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleCaptions}
+            aria-label={captionsVisible ? 'Hide live captions' : 'Show live captions'}
+            aria-pressed={captionsVisible}
+            title="Live captions & transcript (T)"
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+              captionsVisible || (sidePanelOpen && activeTab === 'transcript')
+                ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+                : 'border-white/10 bg-[#141A2E] text-slate-200 hover:bg-[#1B233D]'
+            }`}
+          >
+            <Subtitles className="h-4 w-4" />
+            <span className="hidden lg:inline">Captions</span>
           </button>
 
           <button

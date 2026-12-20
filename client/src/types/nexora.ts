@@ -147,3 +147,16 @@ export interface FloatingReaction {
   xPercent: number;
 }
 
+export interface TranscriptEntry {
+  id: string;
+  roomId?: string;
+  callId?: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  isFinal: boolean;
+  language?: string;
+  timestamp: number;
+}
+
+export type TranscriptExportFormat = 'txt' | 'md' | 'json' | 'srt';

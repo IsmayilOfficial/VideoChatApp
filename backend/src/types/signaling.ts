@@ -47,6 +47,18 @@ export interface ChatMessage {
   timestamp: number;
 }
 
+export interface TranscriptEntry {
+  id: string;
+  roomId?: string;
+  callId?: string;
+  senderId: string;
+  senderName: string;
+  text: string;
+  isFinal: boolean;
+  language?: string;
+  timestamp: number;
+}
+
 export interface Room {
   id: string;
   title: string;
@@ -58,6 +70,7 @@ export interface Room {
   participants: Map<string, RoomParticipant>;
   waiting: Map<string, WaitingGuest>;
   messages: ChatMessage[];
+  transcript: TranscriptEntry[];
 }
 
 export interface RoomPublicSummary {

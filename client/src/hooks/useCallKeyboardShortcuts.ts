@@ -8,6 +8,7 @@ export interface CallShortcutHandlers {
   onToggleChat?: () => void;
   onToggleParticipants?: () => void;
   onToggleLayout?: () => void;
+  onToggleTranscript?: () => void;
   onToggleFullscreen?: () => void;
   onToggleHelp?: () => void;
 }
@@ -90,6 +91,12 @@ export function useCallKeyboardShortcuts(
           if (h.onToggleLayout) {
             event.preventDefault();
             h.onToggleLayout();
+          }
+          break;
+        case 't':
+          if (h.onToggleTranscript) {
+            event.preventDefault();
+            h.onToggleTranscript();
           }
           break;
         case 'f':

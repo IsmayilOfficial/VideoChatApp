@@ -76,6 +76,21 @@ export const roomReactionSchema = z.object({
   emoji: z.enum(ALLOWED_REACTION_EMOJIS),
 });
 
+export const roomTranscriptSchema = z.object({
+  roomId: roomIdParamSchema,
+  text: z.string().trim().min(1).max(1000),
+  isFinal: z.boolean(),
+  language: z.string().trim().max(16).optional(),
+});
+
+export const callTranscriptSchema = z.object({
+  callId: z.string().uuid('Invalid call ID'),
+  targetUserId: z.string().regex(/^NX-[A-Z0-9]{4}-[A-Z0-9]{4}$/),
+  text: z.string().trim().min(1).max(1000),
+  isFinal: z.boolean(),
+  language: z.string().trim().max(16).optional(),
+});
+
 export const webrtcSdpSchema = z.object({
   targetUserId: z.string().regex(/^NX-[A-Z0-9]{4}-[A-Z0-9]{4}$/),
   callId: z.string().uuid().optional(),

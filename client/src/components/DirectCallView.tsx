@@ -1,6 +1,6 @@
-import React, { useRef, useState } from 'react';
 import {
   AudioLines,
+  FileText,
   Keyboard,
   Layers,
   Maximize2,
@@ -12,12 +12,16 @@ import {
   PhoneOff,
   Settings2,
   Signal,
+  Subtitles,
   Video,
   VideoOff,
 } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNexora } from '../context/NexoraContext';
 import { useAudioLevel } from '../hooks/useAudioLevel';
 import { useCallKeyboardShortcuts } from '../hooks/useCallKeyboardShortcuts';
+import { useSpeechTranscription } from '../hooks/useSpeechTranscription';
+import { TranscriptEntry } from '../types/nexora';
 import { formatDuration } from '../utils/formatters';
 import { AudioLevelIndicator } from './AudioLevelIndicator';
 import { BackgroundEffectsPanel } from './BackgroundEffectsPanel';
@@ -26,19 +30,24 @@ import {
   KeyboardShortcutsModal,
   ShortcutEntry,
 } from './KeyboardShortcutsModal';
+import { ActiveCaptionLine, LiveCaptionsBar } from './LiveCaptionsBar';
 import { NexoraLogo } from './NexoraLogo';
+import { InterimCaptionItem, TranscriptPanel } from './TranscriptPanel';
 import { VideoTile } from './VideoTile';
 
 const DIRECT_CALL_SHORTCUTS: ShortcutEntry[] = [
   { keys: 'M', label: 'Mute / unmute microphone' },
   { keys: 'V', label: 'Turn camera on / off' },
   { keys: 'S', label: 'Start / stop screen share' },
+  { keys: 'T', label: 'Toggle live transcript panel' },
   { keys: 'F', label: 'Toggle fullscreen' },
   { keys: '?', label: 'Show / hide shortcuts' },
 ];
 
 export const DirectCallView: React.FC = () => {
   const {
+    socket,
+    userId,
     directCallPhase,
     activeDirectPeer,
     preferences,
@@ -51,19 +60,142 @@ export const DirectCallView: React.FC = () => {
     directNoiseSuppression,
     endDirectCall,
     toggleDirectScreenShare,
+    pushToast,
   } = useNexora();
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const recentCaptionTimerRef = useRef<number | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [effectsOpen, setEffectsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [captionsVisible, setCaptionsVisible] = useState(false);
+  const [transcriptEntries, setTranscriptEntries] = useState<TranscriptEntry[]>([]);
+  const [remoteInterim, setRemoteInterim] = useState<(InterimCaptionItem & { expiresAt: number }) | null>(null);
+  const [recentFinalCaption, setRecentFinalCaption] = useState<ActiveCaptionLine | null>(null);
 
   const isCallVisible = directCallPhase === 'connecting' || directCallPhase === 'connected';
   const { level: localMicLevel } = useAudioLevel(
     isCallVisible ? directNoiseSuppression.effectiveStream : null,
     directMedia.mediaState.audioEnabled
   );
+
+  const showFinalCaptionBanner = useCallback((line: ActiveCaptionLine) => {
+    setRecentFinalCaption(line);
+    if (recentCaptionTimerRef.current !== null) {
+      window.clearTimeout(recentCaptionTimerRef.current);
+    }
+    recentCaptionTimerRef.current = window.setTimeout(() => {
+      setRecentFinalCaption(null);
+      recentCaptionTimerRef.current = null;
+    }, 6000);
+  }, []);
+
+  const transcription = useSpeechTranscription({
+    active: isCallVisible,
+    audioEnabled: directMedia.mediaState.audioEnabled,
+    onFinalTranscript: (text, language) => {
+      if (!activeDirectPeer) return;
+      const entry: TranscriptEntry = {
+        id:
+          typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        callId: activeDirectPeer.callId,
+        senderId: userId,
+        senderName: preferences.displayName,
+        text,
+        isFinal: true,
+        language,
+        timestamp: Date.now(),
+      };
+      setTranscriptEntries((prev) => [...prev.slice(-499), entry]);
+      showFinalCaptionBanner({
+        speakerName: 'You',
+        text,
+        isInterim: false,
+        isSelf: true,
+      });
+      socket?.emit('call:transcript', {
+        callId: activeDirectPeer.callId,
+        targetUserId: activeDirectPeer.peerUserId,
+        text,
+        isFinal: true,
+        language,
+      });
+    },
+    onInterimTranscript: (text, language) => {
+      if (!activeDirectPeer || !text.trim()) return;
+      socket?.emit('call:transcript', {
+        callId: activeDirectPeer.callId,
+        targetUserId: activeDirectPeer.peerUserId,
+        text,
+        isFinal: false,
+        language,
+      });
+    },
+  });
+
+  useEffect(() => {
+    if (!isCallVisible) {
+      setTranscriptEntries([]);
+      setRemoteInterim(null);
+      setRecentFinalCaption(null);
+      setTranscriptOpen(false);
+      setCaptionsVisible(false);
+      transcription.setEnabled(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isCallVisible]);
+
+  useEffect(() => {
+    if (!socket || !isCallVisible || !activeDirectPeer) return;
+
+    const handleCallTranscript = (entry: TranscriptEntry) => {
+      if (entry.callId !== activeDirectPeer.callId) return;
+      if (entry.isFinal) {
+        setTranscriptEntries((prev) => {
+          if (prev.some((item) => item.id === entry.id)) return prev;
+          return [...prev.slice(-499), entry];
+        });
+        setRemoteInterim(null);
+        showFinalCaptionBanner({
+          speakerName: entry.senderName,
+          text: entry.text,
+          isInterim: false,
+          isSelf: false,
+        });
+      } else {
+        setRemoteInterim({
+          senderId: entry.senderId,
+          senderName: entry.senderName,
+          text: entry.text,
+          expiresAt: Date.now() + 4000,
+        });
+      }
+    };
+
+    socket.on('call:transcript', handleCallTranscript);
+    return () => {
+      socket.off('call:transcript', handleCallTranscript);
+    };
+  }, [activeDirectPeer, isCallVisible, showFinalCaptionBanner, socket]);
+
+  useEffect(() => {
+    if (!remoteInterim) return;
+    const remaining = Math.max(200, remoteInterim.expiresAt - Date.now());
+    const timer = window.setTimeout(() => setRemoteInterim(null), remaining);
+    return () => window.clearTimeout(timer);
+  }, [remoteInterim]);
+
+  useEffect(() => {
+    return () => {
+      if (recentCaptionTimerRef.current !== null) {
+        window.clearTimeout(recentCaptionTimerRef.current);
+      }
+    };
+  }, []);
 
   const toggleFullscreen = async () => {
     try {
@@ -79,10 +211,32 @@ export const DirectCallView: React.FC = () => {
     }
   };
 
+  const handleToggleCaptions = () => {
+    setCaptionsVisible((prev) => {
+      const next = !prev;
+      if (transcription.supported) {
+        transcription.setEnabled(next);
+      }
+      if (next && !transcriptOpen) {
+        setTranscriptOpen(true);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleTranscriptionInPanel = () => {
+    const next = !transcription.enabled;
+    transcription.setEnabled(next);
+    if (next) {
+      setCaptionsVisible(true);
+    }
+  };
+
   useCallKeyboardShortcuts(isCallVisible, {
     onToggleAudio: directMedia.toggleAudio,
     onToggleVideo: directMedia.toggleVideo,
     onToggleScreenShare: () => void toggleDirectScreenShare(),
+    onToggleTranscript: () => setTranscriptOpen((open) => !open),
     onToggleFullscreen: () => void toggleFullscreen(),
     onToggleHelp: () => setShortcutsOpen((open) => !open),
   });
@@ -90,6 +244,22 @@ export const DirectCallView: React.FC = () => {
   if (!isCallVisible) {
     return null;
   }
+
+  const activeCaption: ActiveCaptionLine | null = transcription.interimText.trim()
+    ? {
+        speakerName: 'You',
+        text: transcription.interimText.trim(),
+        isInterim: true,
+        isSelf: true,
+      }
+    : remoteInterim
+    ? {
+        speakerName: remoteInterim.senderName,
+        text: remoteInterim.text,
+        isInterim: true,
+        isSelf: false,
+      }
+    : recentFinalCaption;
 
   const localDisplayStream = directMedia.mediaState.screenSharing
     ? directMedia.screenStream
@@ -158,30 +328,67 @@ export const DirectCallView: React.FC = () => {
         </div>
       </header>
 
-      {/* Main Video Stage */}
-      <main className="relative flex-1 overflow-hidden p-3 sm:p-5">
-        <div className="grid h-full grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-2">
-          <VideoTile
-            stream={directRemoteStream}
-            name={activeDirectPeer?.peerName || 'Remote Participant'}
-            audioEnabled={true}
-            videoEnabled={Boolean(directRemoteStream?.getVideoTracks().length)}
-            audioOutputId={directMedia.selectedAudioOutput}
-            className="h-full min-h-[240px]"
+      {/* Main Video Stage + Optional Transcript Drawer */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        <main className="relative flex-1 overflow-hidden p-3 sm:p-5">
+          <div className="grid h-full grid-cols-1 gap-3 sm:gap-4 lg:grid-cols-2">
+            <VideoTile
+              stream={directRemoteStream}
+              name={activeDirectPeer?.peerName || 'Remote Participant'}
+              audioEnabled={true}
+              videoEnabled={Boolean(directRemoteStream?.getVideoTracks().length)}
+              audioOutputId={directMedia.selectedAudioOutput}
+              className="h-full min-h-[240px]"
+            />
+            <VideoTile
+              stream={localDisplayStream}
+              audioLevelStream={directNoiseSuppression.effectiveStream}
+              name={preferences.displayName}
+              isLocal
+              muted
+              audioEnabled={directMedia.mediaState.audioEnabled}
+              videoEnabled={directMedia.mediaState.videoEnabled}
+              screenSharing={directMedia.mediaState.screenSharing}
+              className="h-full min-h-[200px]"
+            />
+          </div>
+          <LiveCaptionsBar
+            visible={captionsVisible}
+            caption={activeCaption}
+            listening={transcription.listening && directMedia.mediaState.audioEnabled}
           />
-          <VideoTile
-            stream={localDisplayStream}
-            audioLevelStream={directNoiseSuppression.effectiveStream}
-            name={preferences.displayName}
-            isLocal
-            muted
-            audioEnabled={directMedia.mediaState.audioEnabled}
-            videoEnabled={directMedia.mediaState.videoEnabled}
-            screenSharing={directMedia.mediaState.screenSharing}
-            className="h-full min-h-[200px]"
-          />
-        </div>
-      </main>
+        </main>
+
+        {transcriptOpen && (
+          <aside className="fixed inset-y-14 right-0 z-30 flex w-full max-w-xs flex-col border-l border-white/10 bg-[#0B0F1A] shadow-2xl sm:w-80 lg:static lg:inset-auto">
+            <TranscriptPanel
+              entries={transcriptEntries}
+              currentUserId={userId}
+              sessionTitle={`Call with ${activeDirectPeer?.peerName || 'Participant'}`}
+              sessionStartedAt={activeDirectPeer?.startedAt}
+              supported={transcription.supported}
+              enabled={transcription.enabled}
+              listening={transcription.listening}
+              audioEnabled={directMedia.mediaState.audioEnabled}
+              language={transcription.language}
+              error={transcription.error}
+              localInterimText={transcription.interimText}
+              remoteInterims={remoteInterim ? [remoteInterim] : []}
+              onToggleTranscription={handleToggleTranscriptionInPanel}
+              onChangeLanguage={transcription.setLanguage}
+              onClearEntries={() => setTranscriptEntries([])}
+              onExported={(format) =>
+                pushToast({
+                  type: 'success',
+                  title: 'Transcript Exported',
+                  message: `Downloaded transcript as .${format.toUpperCase()}.`,
+                })
+              }
+              onClose={() => setTranscriptOpen(false)}
+            />
+          </aside>
+        )}
+      </div>
 
       {/* Bottom Controls Dock */}
       <footer className="flex shrink-0 items-center justify-center border-t border-white/10 bg-[#0B0F1A]/95 px-4 py-3 backdrop-blur-md">
@@ -278,6 +485,38 @@ export const DirectCallView: React.FC = () => {
             <span className="hidden md:inline">
               {directNoiseSuppression.isActive ? 'Noise Filter' : 'Raw Audio'}
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleCaptions}
+            aria-label={captionsVisible ? 'Hide live captions' : 'Show live captions'}
+            aria-pressed={captionsVisible}
+            title="Live captions (T)"
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+              captionsVisible
+                ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+                : 'border-white/10 bg-[#141A2E] text-slate-200 hover:bg-[#1B233D]'
+            }`}
+          >
+            <Subtitles className="h-4 w-4" />
+            <span className="hidden md:inline">Captions</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTranscriptOpen((open) => !open)}
+            aria-label="Toggle transcript panel"
+            aria-pressed={transcriptOpen}
+            title="Transcript log (T)"
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+              transcriptOpen
+                ? 'border-indigo-400/60 bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500/30'
+                : 'border-white/10 bg-[#141A2E] text-slate-200 hover:bg-[#1B233D]'
+            }`}
+          >
+            <FileText className="h-4 w-4" />
+            <span className="hidden lg:inline">Transcript</span>
           </button>
 
           <button
