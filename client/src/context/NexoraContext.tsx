@@ -6,7 +6,10 @@ import {
   clearCallHistory,
   loadCallHistory,
   loadPreferences,
+  loadSavedMeetingRecords,
+  saveMeetingRecord,
   savePreferences,
+  toggleActionItemInRecord,
 } from '../services/storage';
 import {
   CallHistoryEntry,
@@ -14,6 +17,7 @@ import {
   DirectCallPhase,
   IceConfiguration,
   IncomingCallPayload,
+  SavedMeetingRecord,
   SocketConnectionStatus,
   ToastItem,
   UserPreferences,
@@ -42,6 +46,9 @@ interface NexoraContextValue {
   history: CallHistoryEntry[];
   recordHistory: (entry: CallHistoryEntry) => void;
   clearHistory: () => void;
+  savedRecords: Record<string, SavedMeetingRecord>;
+  saveRecord: (record: SavedMeetingRecord) => void;
+  toggleSavedActionItem: (historyId: string, actionId: string) => void;
   toasts: ToastItem[];
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
@@ -80,6 +87,9 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [socketStatus, setSocketStatus] = useState<SocketConnectionStatus>('connecting');
   const [iceConfig, setIceConfig] = useState<IceConfiguration>(DEFAULT_ICE);
   const [history, setHistory] = useState<CallHistoryEntry[]>(() => loadCallHistory());
+  const [savedRecords, setSavedRecords] = useState<Record<string, SavedMeetingRecord>>(() =>
+    loadSavedMeetingRecords()
+  );
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const [directCallPhase, setDirectCallPhase] = useState<DirectCallPhase>('idle');
@@ -206,6 +216,15 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const handleClearHistory = useCallback(() => {
     clearCallHistory();
     setHistory([]);
+    setSavedRecords({});
+  }, []);
+
+  const saveRecord = useCallback((record: SavedMeetingRecord) => {
+    setSavedRecords(saveMeetingRecord(record));
+  }, []);
+
+  const toggleSavedActionItem = useCallback((historyId: string, actionId: string) => {
+    setSavedRecords(toggleActionItemInRecord(historyId, actionId));
   }, []);
 
   const cleanupDirectCall = useCallback(
@@ -792,6 +811,9 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         history,
         recordHistory,
         clearHistory: handleClearHistory,
+        savedRecords,
+        saveRecord,
+        toggleSavedActionItem,
         toasts,
         pushToast,
         dismissToast,

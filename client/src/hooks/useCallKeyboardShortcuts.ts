@@ -9,6 +9,8 @@ export interface CallShortcutHandlers {
   onToggleParticipants?: () => void;
   onToggleLayout?: () => void;
   onToggleTranscript?: () => void;
+  onToggleNotes?: () => void;
+  onToggleRecord?: () => void;
   onToggleFullscreen?: () => void;
   onToggleHelp?: () => void;
 }
@@ -97,6 +99,18 @@ export function useCallKeyboardShortcuts(
           if (h.onToggleTranscript) {
             event.preventDefault();
             h.onToggleTranscript();
+          }
+          break;
+        case 'n':
+          if (h.onToggleNotes) {
+            event.preventDefault();
+            h.onToggleNotes();
+          }
+          break;
+        case 'r':
+          if (h.onToggleRecord) {
+            event.preventDefault();
+            h.onToggleRecord();
           }
           break;
         case 'f':

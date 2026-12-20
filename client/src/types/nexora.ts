@@ -160,3 +160,43 @@ export interface TranscriptEntry {
 }
 
 export type TranscriptExportFormat = 'txt' | 'md' | 'json' | 'srt';
+
+export interface MeetingDecisionItem {
+  decision: string;
+  context?: string;
+}
+
+export interface MeetingActionItem {
+  id: string;
+  task: string;
+  owner?: string;
+  priority: 'high' | 'medium' | 'low';
+  dueHint?: string;
+  completed?: boolean;
+}
+
+export interface GeneratedMeetingNotes {
+  overview: string;
+  keyDecisions: MeetingDecisionItem[];
+  actionItems: MeetingActionItem[];
+  topics: string[];
+  followUpQuestions: string[];
+  generatedAt: number;
+  model: string;
+}
+
+export type NotesExportFormat = 'md' | 'txt' | 'json';
+
+export interface SavedMeetingRecord {
+  historyId: string;
+  kind: 'room' | 'direct';
+  targetId: string;
+  title: string;
+  startedAt: number;
+  updatedAt: number;
+  durationSec: number;
+  participants: string[];
+  transcriptEntries: TranscriptEntry[];
+  notes: GeneratedMeetingNotes | null;
+}
+

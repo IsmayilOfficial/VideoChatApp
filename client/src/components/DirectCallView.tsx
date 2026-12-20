@@ -1,8 +1,10 @@
 import {
   AudioLines,
+  Circle,
   FileText,
   Keyboard,
   Layers,
+  ListChecks,
   Maximize2,
   Mic,
   MicOff,
@@ -12,16 +14,22 @@ import {
   PhoneOff,
   Settings2,
   Signal,
+  Square,
   Subtitles,
   Video,
   VideoOff,
 } from 'lucide-react';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNexora } from '../context/NexoraContext';
 import { useAudioLevel } from '../hooks/useAudioLevel';
 import { useCallKeyboardShortcuts } from '../hooks/useCallKeyboardShortcuts';
+import {
+  RecordingParticipantSource,
+  useCallRecorder,
+} from '../hooks/useCallRecorder';
 import { useSpeechTranscription } from '../hooks/useSpeechTranscription';
-import { TranscriptEntry } from '../types/nexora';
+import { generateMeetingNotesApi } from '../services/api';
+import { GeneratedMeetingNotes, TranscriptEntry } from '../types/nexora';
 import { formatDuration } from '../utils/formatters';
 import { AudioLevelIndicator } from './AudioLevelIndicator';
 import { BackgroundEffectsPanel } from './BackgroundEffectsPanel';
@@ -31,6 +39,7 @@ import {
   ShortcutEntry,
 } from './KeyboardShortcutsModal';
 import { ActiveCaptionLine, LiveCaptionsBar } from './LiveCaptionsBar';
+import { MeetingNotesPanel } from './MeetingNotesPanel';
 import { NexoraLogo } from './NexoraLogo';
 import { InterimCaptionItem, TranscriptPanel } from './TranscriptPanel';
 import { VideoTile } from './VideoTile';
@@ -40,13 +49,18 @@ const DIRECT_CALL_SHORTCUTS: ShortcutEntry[] = [
   { keys: 'V', label: 'Turn camera on / off' },
   { keys: 'S', label: 'Start / stop screen share' },
   { keys: 'T', label: 'Toggle live transcript panel' },
+  { keys: 'N', label: 'Toggle AI meeting notes panel' },
+  { keys: 'R', label: 'Start / stop recording download' },
   { keys: 'F', label: 'Toggle fullscreen' },
   { keys: '?', label: 'Show / hide shortcuts' },
 ];
 
+type DirectSideTab = 'transcript' | 'notes';
+
 export const DirectCallView: React.FC = () => {
   const {
     socket,
+    sessionToken,
     userId,
     directCallPhase,
     activeDirectPeer,
@@ -60,6 +74,7 @@ export const DirectCallView: React.FC = () => {
     directNoiseSuppression,
     endDirectCall,
     toggleDirectScreenShare,
+    saveRecord,
     pushToast,
   } = useNexora();
 
@@ -69,11 +84,15 @@ export const DirectCallView: React.FC = () => {
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [effectsOpen, setEffectsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [sideOpen, setSideOpen] = useState(false);
+  const [sideTab, setSideTab] = useState<DirectSideTab>('transcript');
   const [captionsVisible, setCaptionsVisible] = useState(false);
   const [transcriptEntries, setTranscriptEntries] = useState<TranscriptEntry[]>([]);
   const [remoteInterim, setRemoteInterim] = useState<(InterimCaptionItem & { expiresAt: number }) | null>(null);
   const [recentFinalCaption, setRecentFinalCaption] = useState<ActiveCaptionLine | null>(null);
+  const [meetingNotes, setMeetingNotes] = useState<GeneratedMeetingNotes | null>(null);
+  const [notesLoading, setNotesLoading] = useState(false);
+  const [notesError, setNotesError] = useState<string | null>(null);
 
   const isCallVisible = directCallPhase === 'connecting' || directCallPhase === 'connected';
   const { level: localMicLevel } = useAudioLevel(
@@ -142,12 +161,40 @@ export const DirectCallView: React.FC = () => {
       setTranscriptEntries([]);
       setRemoteInterim(null);
       setRecentFinalCaption(null);
-      setTranscriptOpen(false);
+      setMeetingNotes(null);
+      setNotesError(null);
+      setSideOpen(false);
       setCaptionsVisible(false);
       transcription.setEnabled(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isCallVisible]);
+
+  // Persist transcript & AI notes continuously to local storage keyed by active callId
+  useEffect(() => {
+    if (!isCallVisible || !activeDirectPeer) return;
+    if (transcriptEntries.length === 0 && !meetingNotes) return;
+    saveRecord({
+      historyId: activeDirectPeer.callId,
+      kind: 'direct',
+      targetId: activeDirectPeer.peerUserId,
+      title: activeDirectPeer.peerName || activeDirectPeer.peerUserId,
+      startedAt: activeDirectPeer.startedAt,
+      updatedAt: Date.now(),
+      durationSec: Math.max(1, directCallDurationSec),
+      participants: [preferences.displayName, activeDirectPeer.peerName || activeDirectPeer.peerUserId],
+      transcriptEntries,
+      notes: meetingNotes,
+    });
+  }, [
+    activeDirectPeer,
+    directCallDurationSec,
+    isCallVisible,
+    meetingNotes,
+    preferences.displayName,
+    saveRecord,
+    transcriptEntries,
+  ]);
 
   useEffect(() => {
     if (!socket || !isCallVisible || !activeDirectPeer) return;
@@ -211,14 +258,24 @@ export const DirectCallView: React.FC = () => {
     }
   };
 
+  const openSideTab = (tab: DirectSideTab) => {
+    if (sideOpen && sideTab === tab) {
+      setSideOpen(false);
+      return;
+    }
+    setSideTab(tab);
+    setSideOpen(true);
+  };
+
   const handleToggleCaptions = () => {
     setCaptionsVisible((prev) => {
       const next = !prev;
       if (transcription.supported) {
         transcription.setEnabled(next);
       }
-      if (next && !transcriptOpen) {
-        setTranscriptOpen(true);
+      if (next && !sideOpen) {
+        setSideTab('transcript');
+        setSideOpen(true);
       }
       return next;
     });
@@ -232,11 +289,128 @@ export const DirectCallView: React.FC = () => {
     }
   };
 
+  const localDisplayStream = directMedia.mediaState.screenSharing
+    ? directMedia.screenStream
+    : directBackground.effectiveStream;
+
+  const recordingSources = useMemo<RecordingParticipantSource[]>(() => {
+    const list: RecordingParticipantSource[] = [];
+    if (activeDirectPeer) {
+      list.push({
+        id: activeDirectPeer.peerUserId,
+        name: activeDirectPeer.peerName || activeDirectPeer.peerUserId,
+        audioStream: directRemoteStream,
+        videoStream: directRemoteStream,
+      });
+    }
+    list.push({
+      id: userId || 'local',
+      name: preferences.displayName,
+      audioStream: directNoiseSuppression.effectiveStream,
+      videoStream: localDisplayStream,
+    });
+    return list;
+  }, [
+    activeDirectPeer,
+    directNoiseSuppression.effectiveStream,
+    directRemoteStream,
+    localDisplayStream,
+    preferences.displayName,
+    userId,
+  ]);
+
+  const recorder = useCallRecorder({
+    sessionTitle: activeDirectPeer
+      ? `call-${activeDirectPeer.peerName || activeDirectPeer.peerUserId}`
+      : 'direct-call',
+    sources: recordingSources,
+    onSaved: (filename) => {
+      pushToast({
+        type: 'success',
+        title: 'Recording Downloaded',
+        message: `Saved ${filename} to your device.`,
+      });
+    },
+    onError: (message) => {
+      pushToast({
+        type: 'error',
+        title: 'Recording Error',
+        message,
+      });
+    },
+  });
+
+  useEffect(() => {
+    if (!isCallVisible && recorder.isRecording) {
+      recorder.stopRecording();
+    }
+  }, [isCallVisible, recorder]);
+
+  const handleEndCallClick = () => {
+    if (recorder.isRecording) {
+      recorder.stopRecording();
+    }
+    endDirectCall();
+  };
+
+  const handleGenerateNotes = async () => {
+    if (!sessionToken || !activeDirectPeer) {
+      setNotesError('Session token unavailable.');
+      return;
+    }
+    if (transcriptEntries.length === 0) {
+      setNotesError('Enable Live Captions first so AI has spoken dialogue to summarize.');
+      return;
+    }
+    setNotesLoading(true);
+    setNotesError(null);
+    try {
+      const generated = await generateMeetingNotesApi(sessionToken, {
+        sessionTitle: `Call with ${activeDirectPeer.peerName || activeDirectPeer.peerUserId}`,
+        sessionType: 'direct',
+        participants: [
+          preferences.displayName,
+          activeDirectPeer.peerName || activeDirectPeer.peerUserId,
+        ],
+        durationSec: directCallDurationSec,
+        transcriptEntries: transcriptEntries.map((e) => ({
+          senderName: e.senderId === userId ? preferences.displayName : e.senderName,
+          text: e.text,
+          timestamp: e.timestamp,
+        })),
+      });
+      setMeetingNotes(generated);
+      pushToast({
+        type: 'success',
+        title: 'AI Call Notes Ready',
+        message: `Extracted ${generated.actionItems.length} action item(s).`,
+      });
+    } catch (err) {
+      setNotesError(err instanceof Error ? err.message : 'Unable to generate call notes.');
+    } finally {
+      setNotesLoading(false);
+    }
+  };
+
+  const handleToggleNoteActionItem = (actionId: string) => {
+    setMeetingNotes((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        actionItems: prev.actionItems.map((item) =>
+          item.id === actionId ? { ...item, completed: !item.completed } : item
+        ),
+      };
+    });
+  };
+
   useCallKeyboardShortcuts(isCallVisible, {
     onToggleAudio: directMedia.toggleAudio,
     onToggleVideo: directMedia.toggleVideo,
     onToggleScreenShare: () => void toggleDirectScreenShare(),
-    onToggleTranscript: () => setTranscriptOpen((open) => !open),
+    onToggleTranscript: () => openSideTab('transcript'),
+    onToggleNotes: () => openSideTab('notes'),
+    onToggleRecord: recorder.toggleRecording,
     onToggleFullscreen: () => void toggleFullscreen(),
     onToggleHelp: () => setShortcutsOpen((open) => !open),
   });
@@ -260,10 +434,6 @@ export const DirectCallView: React.FC = () => {
         isSelf: false,
       }
     : recentFinalCaption;
-
-  const localDisplayStream = directMedia.mediaState.screenSharing
-    ? directMedia.screenStream
-    : directBackground.effectiveStream;
 
   const effectActive = directBackground.config.mode !== 'none';
 
@@ -359,33 +529,84 @@ export const DirectCallView: React.FC = () => {
           />
         </main>
 
-        {transcriptOpen && (
+        {sideOpen && (
           <aside className="fixed inset-y-14 right-0 z-30 flex w-full max-w-xs flex-col border-l border-white/10 bg-[#0B0F1A] shadow-2xl sm:w-80 lg:static lg:inset-auto">
-            <TranscriptPanel
-              entries={transcriptEntries}
-              currentUserId={userId}
-              sessionTitle={`Call with ${activeDirectPeer?.peerName || 'Participant'}`}
-              sessionStartedAt={activeDirectPeer?.startedAt}
-              supported={transcription.supported}
-              enabled={transcription.enabled}
-              listening={transcription.listening}
-              audioEnabled={directMedia.mediaState.audioEnabled}
-              language={transcription.language}
-              error={transcription.error}
-              localInterimText={transcription.interimText}
-              remoteInterims={remoteInterim ? [remoteInterim] : []}
-              onToggleTranscription={handleToggleTranscriptionInPanel}
-              onChangeLanguage={transcription.setLanguage}
-              onClearEntries={() => setTranscriptEntries([])}
-              onExported={(format) =>
-                pushToast({
-                  type: 'success',
-                  title: 'Transcript Exported',
-                  message: `Downloaded transcript as .${format.toUpperCase()}.`,
-                })
-              }
-              onClose={() => setTranscriptOpen(false)}
-            />
+            <div className="grid grid-cols-2 gap-1 border-b border-white/10 p-1.5">
+              <button
+                type="button"
+                onClick={() => openSideTab('transcript')}
+                className={`rounded-lg py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  sideTab === 'transcript'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                Transcript
+              </button>
+              <button
+                type="button"
+                onClick={() => openSideTab('notes')}
+                className={`rounded-lg py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  sideTab === 'notes'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                AI Notes
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1">
+              {sideTab === 'transcript' ? (
+                <TranscriptPanel
+                  entries={transcriptEntries}
+                  currentUserId={userId}
+                  sessionTitle={`Call with ${activeDirectPeer?.peerName || 'Participant'}`}
+                  sessionStartedAt={activeDirectPeer?.startedAt}
+                  supported={transcription.supported}
+                  enabled={transcription.enabled}
+                  listening={transcription.listening}
+                  audioEnabled={directMedia.mediaState.audioEnabled}
+                  language={transcription.language}
+                  error={transcription.error}
+                  localInterimText={transcription.interimText}
+                  remoteInterims={remoteInterim ? [remoteInterim] : []}
+                  onToggleTranscription={handleToggleTranscriptionInPanel}
+                  onChangeLanguage={transcription.setLanguage}
+                  onClearEntries={() => setTranscriptEntries([])}
+                  onExported={(format) =>
+                    pushToast({
+                      type: 'success',
+                      title: 'Transcript Exported',
+                      message: `Downloaded transcript as .${format.toUpperCase()}.`,
+                    })
+                  }
+                  onClose={() => setSideOpen(false)}
+                />
+              ) : (
+                <MeetingNotesPanel
+                  notes={meetingNotes}
+                  loading={notesLoading}
+                  error={notesError}
+                  transcriptCount={transcriptEntries.length}
+                  sessionTitle={`Call with ${activeDirectPeer?.peerName || 'Participant'}`}
+                  participants={[
+                    preferences.displayName,
+                    activeDirectPeer?.peerName || activeDirectPeer?.peerUserId || 'Participant',
+                  ]}
+                  onGenerate={() => void handleGenerateNotes()}
+                  onToggleActionItem={handleToggleNoteActionItem}
+                  onExported={(format) =>
+                    pushToast({
+                      type: 'success',
+                      title: 'Notes Exported',
+                      message: `Downloaded AI call notes as .${format.toUpperCase()}.`,
+                    })
+                  }
+                  onClose={() => setSideOpen(false)}
+                />
+              )}
+            </div>
           </aside>
         )}
       </div>
@@ -505,12 +726,12 @@ export const DirectCallView: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setTranscriptOpen((open) => !open)}
+            onClick={() => openSideTab('transcript')}
             aria-label="Toggle transcript panel"
-            aria-pressed={transcriptOpen}
+            aria-pressed={sideOpen && sideTab === 'transcript'}
             title="Transcript log (T)"
             className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
-              transcriptOpen
+              sideOpen && sideTab === 'transcript'
                 ? 'border-indigo-400/60 bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500/30'
                 : 'border-white/10 bg-[#141A2E] text-slate-200 hover:bg-[#1B233D]'
             }`}
@@ -518,6 +739,55 @@ export const DirectCallView: React.FC = () => {
             <FileText className="h-4 w-4" />
             <span className="hidden lg:inline">Transcript</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => openSideTab('notes')}
+            aria-label="Toggle AI call notes"
+            aria-pressed={sideOpen && sideTab === 'notes'}
+            title="AI call notes (N)"
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+              sideOpen && sideTab === 'notes'
+                ? 'border-indigo-400/60 bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500/30'
+                : 'border-white/10 bg-[#141A2E] text-slate-200 hover:bg-[#1B233D]'
+            }`}
+          >
+            <ListChecks className="h-4 w-4" />
+            <span className="hidden lg:inline">AI Notes</span>
+          </button>
+
+          {recorder.supported && (
+            <button
+              type="button"
+              onClick={recorder.toggleRecording}
+              aria-label={recorder.isRecording ? 'Stop recording and download' : 'Start local recording'}
+              aria-pressed={recorder.isRecording}
+              title={
+                recorder.isRecording
+                  ? 'Stop & download recording (R)'
+                  : 'Record call locally (R)'
+              }
+              className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                recorder.isRecording
+                  ? 'border-rose-500/60 bg-rose-500/20 text-rose-100 hover:bg-rose-500/30'
+                  : 'border-white/10 bg-[#141A2E] text-slate-200 hover:bg-[#1B233D]'
+              }`}
+            >
+              {recorder.isRecording ? (
+                <>
+                  <Square className="h-3.5 w-3.5 fill-rose-400 text-rose-400" />
+                  <span className="font-mono tabular-nums">
+                    {formatDuration(recorder.elapsedSec)}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Circle className="h-3.5 w-3.5 text-rose-400" />
+                  <span className="hidden xl:inline">Record</span>
+                </>
+              )}
+            </button>
+          )}
 
           <button
             type="button"
@@ -544,7 +814,7 @@ export const DirectCallView: React.FC = () => {
 
           <button
             type="button"
-            onClick={endDirectCall}
+            onClick={handleEndCallClick}
             aria-label="End call"
             className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-rose-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-rose-500 transition-colors whitespace-nowrap"
           >

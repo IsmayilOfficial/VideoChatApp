@@ -3,10 +3,12 @@ import { requireSessionAuth } from '../middleware/security';
 import {
   createRoomSchema,
   createSessionSchema,
+  generateMeetingNotesSchema,
   roomIdParamSchema,
   verifyRoomSchema,
 } from '../middleware/validation';
 import { getIceConfiguration } from '../services/iceService';
+import { generateMeetingNotes, MeetingNotesError } from '../services/meetingNotesService';
 import { roomService } from '../services/roomService';
 import { issueSessionToken } from '../services/tokenService';
 
@@ -89,6 +91,29 @@ export function createApiRouter(): Router {
     }
 
     res.json({ ok: true });
+  });
+
+  router.post('/ai/meeting-notes', requireSessionAuth, async (req, res) => {
+    const parsed = generateMeetingNotesSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid meeting notes payload.',
+      });
+      return;
+    }
+
+    try {
+      const notes = await generateMeetingNotes(parsed.data);
+      res.json(notes);
+    } catch (err) {
+      if (err instanceof MeetingNotesError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to generate meeting notes.',
+      });
+    }
   });
 
   return router;

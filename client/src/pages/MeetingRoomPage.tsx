@@ -1,10 +1,12 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   AudioLines,
   Check,
+  Circle,
   Copy,
+  FileText,
   Hand,
   Keyboard,
   Layers,
@@ -23,6 +25,7 @@ import {
   Share2,
   Signal,
   Smile,
+  Square,
   Subtitles,
   Users,
   Video,
@@ -37,6 +40,7 @@ import {
   ShortcutEntry,
 } from '../components/KeyboardShortcutsModal';
 import { ActiveCaptionLine, LiveCaptionsBar } from '../components/LiveCaptionsBar';
+import { MeetingNotesPanel } from '../components/MeetingNotesPanel';
 import { NexoraLogo } from '../components/NexoraLogo';
 import {
   REACTION_CHOICES,
@@ -49,15 +53,24 @@ import { VideoTile } from '../components/VideoTile';
 import { useNexora } from '../context/NexoraContext';
 import { useAudioLevel } from '../hooks/useAudioLevel';
 import { useCallKeyboardShortcuts } from '../hooks/useCallKeyboardShortcuts';
+import {
+  RecordingParticipantSource,
+  useCallRecorder,
+} from '../hooks/useCallRecorder';
 import { useMediaDevices } from '../hooks/useMediaDevices';
 import { useNoiseSuppression } from '../hooks/useNoiseSuppression';
 import { useSpeechTranscription } from '../hooks/useSpeechTranscription';
 import { useVirtualBackground } from '../hooks/useVirtualBackground';
-import { getRoomSummary, verifyRoomPasscode } from '../services/api';
+import {
+  generateMeetingNotesApi,
+  getRoomSummary,
+  verifyRoomPasscode,
+} from '../services/api';
 import {
   ChatMessage,
   ConnectionQualityMetrics,
   FloatingReaction,
+  GeneratedMeetingNotes,
   MeetingLayoutMode,
   RoomParticipant,
   RoomSummary,
@@ -76,12 +89,14 @@ const MEETING_SHORTCUTS: ShortcutEntry[] = [
   { keys: 'P', label: 'Toggle participants panel' },
   { keys: 'L', label: 'Switch gallery / spotlight layout' },
   { keys: 'T', label: 'Toggle live transcript panel' },
+  { keys: 'N', label: 'Toggle AI meeting notes panel' },
+  { keys: 'R', label: 'Start / stop recording download' },
   { keys: 'F', label: 'Toggle fullscreen' },
   { keys: '?', label: 'Show / hide shortcuts' },
 ];
 
 type RoomStage = 'loading' | 'error' | 'prejoin' | 'waiting' | 'active';
-type SideTab = 'chat' | 'participants' | 'transcript';
+type SideTab = 'chat' | 'participants' | 'transcript' | 'notes';
 
 export const MeetingRoomPage: React.FC = () => {
   const { roomId = '' } = useParams<{ roomId: string }>();
@@ -91,12 +106,14 @@ export const MeetingRoomPage: React.FC = () => {
   const {
     socket,
     socketStatus,
+    sessionToken,
     userId,
     preferences,
     updatePreferences,
     iceConfig,
     pushToast,
     recordHistory,
+    saveRecord,
   } = useNexora();
 
   const media = useMediaDevices({
@@ -163,6 +180,9 @@ export const MeetingRoomPage: React.FC = () => {
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [meetingNotes, setMeetingNotes] = useState<GeneratedMeetingNotes | null>(null);
+  const [notesLoading, setNotesLoading] = useState(false);
+  const [notesError, setNotesError] = useState<string | null>(null);
 
   const stageRef = useRef<RoomStage>('loading');
   const sidePanelOpenRef = useRef(false);
@@ -850,18 +870,101 @@ export const MeetingRoomPage: React.FC = () => {
     }
   };
 
+  const persistCurrentRoomRecord = useCallback(
+    (overrideNotes?: GeneratedMeetingNotes | null) => {
+      if (!joinedAtRef.current) return;
+      const historyId = `room-${normalizedRoomId}-${joinedAtRef.current}`;
+      const activeNotes = overrideNotes !== undefined ? overrideNotes : meetingNotes;
+      if (transcriptEntries.length === 0 && !activeNotes) return;
+
+      const durationSec = Math.max(1, Math.floor((Date.now() - joinedAtRef.current) / 1000));
+      saveRecord({
+        historyId,
+        kind: 'room',
+        targetId: normalizedRoomId,
+        title: roomSummary?.title || normalizedRoomId,
+        startedAt: joinedAtRef.current,
+        updatedAt: Date.now(),
+        durationSec,
+        participants: participants.map((p) => p.displayName),
+        transcriptEntries,
+        notes: activeNotes,
+      });
+    },
+    [meetingNotes, normalizedRoomId, participants, roomSummary?.title, saveRecord, transcriptEntries]
+  );
+
+  const recordingSources = useMemo<RecordingParticipantSource[]>(() => {
+    const localVideo = media.mediaState.screenSharing
+      ? media.screenStream
+      : background.effectiveStream;
+    const list: RecordingParticipantSource[] = [
+      {
+        id: userId || 'local',
+        name: preferences.displayName,
+        audioStream: noiseSuppression.effectiveStream,
+        videoStream: localVideo,
+      },
+    ];
+    for (const peer of participants) {
+      if (peer.userId === userId) continue;
+      const remoteStream = remoteStreams[peer.userId] || null;
+      list.push({
+        id: peer.userId,
+        name: peer.displayName,
+        audioStream: remoteStream,
+        videoStream: remoteStream,
+      });
+    }
+    return list;
+  }, [
+    background.effectiveStream,
+    media.mediaState.screenSharing,
+    media.screenStream,
+    noiseSuppression.effectiveStream,
+    participants,
+    preferences.displayName,
+    remoteStreams,
+    userId,
+  ]);
+
+  const recorder = useCallRecorder({
+    sessionTitle: roomSummary?.title || normalizedRoomId || 'NEXORA Meeting',
+    sources: recordingSources,
+    onSaved: (filename) => {
+      pushToast({
+        type: 'success',
+        title: 'Recording Downloaded',
+        message: `Saved ${filename} to your device.`,
+      });
+    },
+    onError: (message) => {
+      pushToast({
+        type: 'error',
+        title: 'Recording Error',
+        message,
+      });
+    },
+  });
+
   const handleLeaveMeeting = () => {
+    if (recorder.isRecording) {
+      recorder.stopRecording();
+    }
     if (stage === 'active' && joinedAtRef.current) {
+      const historyId = `room-${normalizedRoomId}-${joinedAtRef.current}`;
+      const durationSec = Math.max(1, Math.floor((Date.now() - joinedAtRef.current) / 1000));
       recordHistory({
-        id: `room-${normalizedRoomId}-${joinedAtRef.current}`,
+        id: historyId,
         kind: 'room',
         targetId: normalizedRoomId,
         title: roomSummary?.title || normalizedRoomId,
         direction: hostId === userId ? 'hosted' : 'joined',
         status: 'completed',
         startedAt: joinedAtRef.current,
-        durationSec: Math.max(1, Math.floor((Date.now() - joinedAtRef.current) / 1000)),
+        durationSec,
       });
+      persistCurrentRoomRecord();
     }
     socket?.emit('room:leave', { roomId: normalizedRoomId });
     cleanupPeers();
@@ -996,6 +1099,62 @@ export const MeetingRoomPage: React.FC = () => {
       }
     : recentFinalCaption;
 
+  const handleGenerateNotes = async () => {
+    if (!sessionToken) {
+      setNotesError('Session token unavailable. Please wait for reconnection.');
+      return;
+    }
+    if (transcriptEntries.length === 0 && messages.length === 0) {
+      setNotesError('Capture transcript dialogue or send chat messages first.');
+      return;
+    }
+    setNotesLoading(true);
+    setNotesError(null);
+    try {
+      const generated = await generateMeetingNotesApi(sessionToken, {
+        sessionTitle: roomSummary?.title || `NEXORA Room ${normalizedRoomId}`,
+        sessionType: 'room',
+        participants: participants.map((p) => p.displayName),
+        durationSec: elapsedSec,
+        transcriptEntries: transcriptEntries.map((e) => ({
+          senderName: e.senderId === userId ? preferences.displayName : e.senderName,
+          text: e.text,
+          timestamp: e.timestamp,
+        })),
+        chatMessages: messages.map((m) => ({
+          senderName: m.senderId === userId ? preferences.displayName : m.senderName,
+          text: m.text,
+          timestamp: m.timestamp,
+        })),
+      });
+      setMeetingNotes(generated);
+      persistCurrentRoomRecord(generated);
+      pushToast({
+        type: 'success',
+        title: 'AI Meeting Notes Ready',
+        message: `Extracted ${generated.actionItems.length} action item(s) and ${generated.keyDecisions.length} decision(s).`,
+      });
+    } catch (err) {
+      setNotesError(err instanceof Error ? err.message : 'Unable to generate meeting notes.');
+    } finally {
+      setNotesLoading(false);
+    }
+  };
+
+  const handleToggleNoteActionItem = (actionId: string) => {
+    setMeetingNotes((prev) => {
+      if (!prev) return prev;
+      const next: GeneratedMeetingNotes = {
+        ...prev,
+        actionItems: prev.actionItems.map((item) =>
+          item.id === actionId ? { ...item, completed: !item.completed } : item
+        ),
+      };
+      persistCurrentRoomRecord(next);
+      return next;
+    });
+  };
+
   useCallKeyboardShortcuts(stage === 'active', {
     onToggleAudio: handleToggleAudio,
     onToggleVideo: handleToggleVideo,
@@ -1004,6 +1163,8 @@ export const MeetingRoomPage: React.FC = () => {
     onToggleChat: () => openPanelTab('chat'),
     onToggleParticipants: () => openPanelTab('participants'),
     onToggleTranscript: () => openPanelTab('transcript'),
+    onToggleNotes: () => openPanelTab('notes'),
+    onToggleRecord: recorder.toggleRecording,
     onToggleLayout: handleToggleLayout,
     onToggleFullscreen: () => void toggleFullscreen(),
     onToggleHelp: () => setShortcutsOpen((open) => !open),
@@ -1499,11 +1660,11 @@ export const MeetingRoomPage: React.FC = () => {
         {/* Responsive Side Drawer / Panel */}
         {sidePanelOpen && (
           <aside className="fixed inset-y-14 right-0 z-30 flex w-full max-w-xs flex-col border-l border-white/10 bg-[#0B0F1A] shadow-2xl sm:w-80 lg:static lg:inset-auto">
-            <div className="grid grid-cols-3 gap-1 border-b border-white/10 p-1.5">
+            <div className="grid grid-cols-4 gap-1 border-b border-white/10 p-1.5">
               <button
                 type="button"
                 onClick={() => openPanelTab('chat')}
-                className={`rounded-lg py-1.5 text-xs font-medium transition-colors ${
+                className={`rounded-lg py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                   activeTab === 'chat'
                     ? 'bg-indigo-600 text-white'
                     : 'text-slate-400 hover:text-slate-100'
@@ -1514,7 +1675,7 @@ export const MeetingRoomPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => openPanelTab('participants')}
-                className={`rounded-lg py-1.5 text-xs font-medium transition-colors ${
+                className={`rounded-lg py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                   activeTab === 'participants'
                     ? 'bg-indigo-600 text-white'
                     : 'text-slate-400 hover:text-slate-100'
@@ -1525,13 +1686,24 @@ export const MeetingRoomPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => openPanelTab('transcript')}
-                className={`rounded-lg py-1.5 text-xs font-medium transition-colors ${
+                className={`rounded-lg py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                   activeTab === 'transcript'
                     ? 'bg-indigo-600 text-white'
                     : 'text-slate-400 hover:text-slate-100'
                 }`}
               >
                 Transcript
+              </button>
+              <button
+                type="button"
+                onClick={() => openPanelTab('notes')}
+                className={`rounded-lg py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  activeTab === 'notes'
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                AI Notes
               </button>
             </div>
 
@@ -1572,7 +1744,7 @@ export const MeetingRoomPage: React.FC = () => {
                     socket?.emit('room:end-all', { roomId: normalizedRoomId })
                   }
                 />
-              ) : (
+              ) : activeTab === 'transcript' ? (
                 <TranscriptPanel
                   entries={transcriptEntries}
                   currentUserId={userId}
@@ -1594,6 +1766,26 @@ export const MeetingRoomPage: React.FC = () => {
                       type: 'success',
                       title: 'Transcript Exported',
                       message: `Downloaded transcript as .${format.toUpperCase()}.`,
+                    })
+                  }
+                  onClose={() => setSidePanelOpen(false)}
+                />
+              ) : (
+                <MeetingNotesPanel
+                  notes={meetingNotes}
+                  loading={notesLoading}
+                  error={notesError}
+                  transcriptCount={transcriptEntries.length}
+                  chatCount={messages.length}
+                  sessionTitle={roomSummary?.title || `NEXORA Room ${normalizedRoomId}`}
+                  participants={participants.map((p) => p.displayName)}
+                  onGenerate={() => void handleGenerateNotes()}
+                  onToggleActionItem={handleToggleNoteActionItem}
+                  onExported={(format) =>
+                    pushToast({
+                      type: 'success',
+                      title: 'Notes Exported',
+                      message: `Downloaded AI meeting notes as .${format.toUpperCase()}.`,
                     })
                   }
                   onClose={() => setSidePanelOpen(false)}
@@ -1791,6 +1983,55 @@ export const MeetingRoomPage: React.FC = () => {
             <Subtitles className="h-4 w-4" />
             <span className="hidden lg:inline">Captions</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => openPanelTab('notes')}
+            aria-label="Toggle AI meeting notes"
+            aria-pressed={sidePanelOpen && activeTab === 'notes'}
+            title="AI meeting notes (N)"
+            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+              sidePanelOpen && activeTab === 'notes'
+                ? 'border-indigo-500/50 bg-indigo-500/20 text-indigo-200'
+                : 'border-white/10 bg-[#141A2E] text-slate-200 hover:bg-[#1B233D]'
+            }`}
+          >
+            <FileText className="h-4 w-4" />
+            <span className="hidden lg:inline">AI Notes</span>
+          </button>
+
+          {recorder.supported && (
+            <button
+              type="button"
+              onClick={recorder.toggleRecording}
+              aria-label={recorder.isRecording ? 'Stop recording and download' : 'Start local recording'}
+              aria-pressed={recorder.isRecording}
+              title={
+                recorder.isRecording
+                  ? 'Stop & download recording (R)'
+                  : 'Record meeting locally (R)'
+              }
+              className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+                recorder.isRecording
+                  ? 'border-rose-500/60 bg-rose-500/20 text-rose-100 hover:bg-rose-500/30'
+                  : 'border-white/10 bg-[#141A2E] text-slate-200 hover:bg-[#1B233D]'
+              }`}
+            >
+              {recorder.isRecording ? (
+                <>
+                  <Square className="h-3.5 w-3.5 fill-rose-400 text-rose-400" />
+                  <span className="font-mono tabular-nums">
+                    {formatDuration(recorder.elapsedSec)}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Circle className="h-3.5 w-3.5 text-rose-400" />
+                  <span className="hidden xl:inline">Record</span>
+                </>
+              )}
+            </button>
+          )}
 
           <button
             type="button"

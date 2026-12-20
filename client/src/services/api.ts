@@ -1,4 +1,9 @@
-import { IceConfiguration, RoomSummary, SessionInfo } from '../types/nexora';
+import {
+  GeneratedMeetingNotes,
+  IceConfiguration,
+  RoomSummary,
+  SessionInfo,
+} from '../types/nexora';
 
 async function parseJson<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => ({}));
@@ -59,4 +64,60 @@ export async function verifyRoomPasscode(
     body: JSON.stringify({ passcode }),
   });
   return parseJson<{ ok: boolean }>(res);
+}
+
+export interface GenerateMeetingNotesRequest {
+  sessionTitle: string;
+  sessionType: 'room' | 'direct';
+  participants: string[];
+  durationSec?: number;
+  transcriptEntries: Array<{
+    senderName: string;
+    text: string;
+    timestamp: number;
+  }>;
+  chatMessages?: Array<{
+    senderName: string;
+    text: string;
+    timestamp: number;
+  }>;
+}
+
+export async function generateMeetingNotesApi(
+  token: string,
+  payload: GenerateMeetingNotesRequest
+): Promise<GeneratedMeetingNotes> {
+  const res = await fetch('/api/ai/meeting-notes', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const raw = await parseJson<
+    Omit<GeneratedMeetingNotes, 'actionItems'> & {
+      actionItems: Array<{
+        id?: string;
+        task: string;
+        owner?: string;
+        priority: 'high' | 'medium' | 'low';
+        dueHint?: string;
+        completed?: boolean;
+      }>;
+    }
+  >(res);
+
+  return {
+    ...raw,
+    actionItems: (raw.actionItems || []).map((item, idx) => ({
+      id: item.id || `action-${raw.generatedAt}-${idx}`,
+      task: item.task,
+      owner: item.owner,
+      priority: item.priority || 'medium',
+      dueHint: item.dueHint,
+      completed: Boolean(item.completed),
+    })),
+  };
 }

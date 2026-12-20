@@ -112,3 +112,38 @@ export const webrtcIceSchema = z.object({
     usernameFragment: z.string().max(256).nullable().optional(),
   }),
 });
+
+export const generateMeetingNotesSchema = z
+  .object({
+    sessionTitle: z.string().trim().min(1).max(120),
+    sessionType: z.enum(['room', 'direct']),
+    participants: z.array(z.string().trim().min(1).max(60)).max(50).optional().default([]),
+    durationSec: z.number().int().min(0).max(86400).optional(),
+    transcriptEntries: z
+      .array(
+        z.object({
+          senderName: z.string().trim().min(1).max(60),
+          text: z.string().trim().min(1).max(1200),
+          timestamp: z.number().int().nonnegative(),
+        })
+      )
+      .max(500)
+      .optional()
+      .default([]),
+    chatMessages: z
+      .array(
+        z.object({
+          senderName: z.string().trim().min(1).max(60),
+          text: z.string().trim().min(1).max(1200),
+          timestamp: z.number().int().nonnegative(),
+        })
+      )
+      .max(200)
+      .optional()
+      .default([]),
+  })
+  .refine(
+    (data) => data.transcriptEntries.length > 0 || data.chatMessages.length > 0,
+    { message: 'Provide at least one transcript entry or chat message to generate notes.' }
+  );
+

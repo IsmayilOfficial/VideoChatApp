@@ -21,7 +21,7 @@ export function createApp(): {
 
   app.use(securityHeaders);
   app.use(createCorsMiddleware());
-  app.use(express.json({ limit: '64kb' }));
+  app.use(express.json({ limit: '512kb' }));
 
   app.use('/api', apiRateLimiter, createApiRouter());
   app.use(errorHandler);

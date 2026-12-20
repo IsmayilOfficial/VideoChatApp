@@ -1,17 +1,30 @@
 import React, { useMemo, useState } from 'react';
-import { Clock, Phone, PhoneIncoming, PhoneOutgoing, Search, Trash2, Video } from 'lucide-react';
+import {
+  Clock,
+  FileText,
+  Phone,
+  PhoneIncoming,
+  PhoneOutgoing,
+  Search,
+  Trash2,
+  Video,
+} from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { HistoryNotesModal } from '../components/HistoryNotesModal';
 import { useNexora } from '../context/NexoraContext';
 import { formatDuration, formatRelativeDate } from '../utils/formatters';
 
 type HistoryFilter = 'all' | 'completed' | 'missed';
 
 export const HistoryPage: React.FC = () => {
-  const { history, clearHistory, initiateDirectCall } = useNexora();
+  const { history, savedRecords, clearHistory, initiateDirectCall } = useNexora();
   const navigate = useNavigate();
 
   const [filter, setFilter] = useState<HistoryFilter>('all');
   const [query, setQuery] = useState('');
+  const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
+
+  const selectedRecord = selectedRecordId ? savedRecords[selectedRecordId] || null : null;
 
   const filtered = useMemo(() => {
     return history.filter((item) => {
@@ -44,7 +57,7 @@ export const HistoryPage: React.FC = () => {
               Call & Meeting Log
             </h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              Local browser history of your direct calls and hosted or joined meeting rooms.
+              Local browser history of your direct calls, hosted or joined rooms, saved transcripts, and AI meeting notes.
             </p>
           </div>
 
@@ -106,73 +119,116 @@ export const HistoryPage: React.FC = () => {
           </div>
         ) : (
           <div className="divide-y divide-white/[0.06] border-t border-white/10">
-            {filtered.map((item) => (
-              <div
-                key={item.id}
-                className="flex flex-col gap-3 py-3.5 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-[#12182B]">
-                    {item.kind === 'room' ? (
-                      <Video className="h-4 w-4 text-indigo-400" />
-                    ) : item.direction === 'incoming' ? (
-                      <PhoneIncoming className="h-4 w-4 text-cyan-400" />
-                    ) : (
-                      <PhoneOutgoing className="h-4 w-4 text-violet-400" />
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium text-slate-100">{item.title}</p>
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                      <span className="font-mono">{item.targetId}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="capitalize">{item.direction}</span>
-                      <span aria-hidden="true">·</span>
-                      <span
-                        className={
-                          item.status === 'completed'
-                            ? 'text-emerald-400 capitalize'
-                            : 'text-amber-400 capitalize'
-                        }
-                      >
-                        {item.status}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">{formatDuration(item.durationSec)}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{formatRelativeDate(item.startedAt)}</span>
+            {filtered.map((item) => {
+              const saved = savedRecords[item.id];
+              const hasNotes = Boolean(saved?.notes);
+              const hasTranscript = Boolean(saved && saved.transcriptEntries.length > 0);
+              const openActionCount =
+                saved?.notes?.actionItems.filter((a) => !a.completed).length || 0;
+
+              return (
+                <div
+                  key={item.id}
+                  className="flex flex-col gap-3 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-[#12182B]">
+                      {item.kind === 'room' ? (
+                        <Video className="h-4 w-4 text-indigo-400" />
+                      ) : item.direction === 'incoming' ? (
+                        <PhoneIncoming className="h-4 w-4 text-cyan-400" />
+                      ) : (
+                        <PhoneOutgoing className="h-4 w-4 text-violet-400" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium text-slate-100">{item.title}</p>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                        <span className="font-mono">{item.targetId}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="capitalize">{item.direction}</span>
+                        <span aria-hidden="true">·</span>
+                        <span
+                          className={
+                            item.status === 'completed'
+                              ? 'text-emerald-400 capitalize'
+                              : 'text-amber-400 capitalize'
+                          }
+                        >
+                          {item.status}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">
+                          {formatDuration(item.durationSec)}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{formatRelativeDate(item.startedAt)}</span>
+                        {hasNotes && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-indigo-300">
+                              AI notes ({openActionCount} open)
+                            </span>
+                          </>
+                        )}
+                        {!hasNotes && hasTranscript && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-cyan-300">Transcript saved</span>
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (item.kind === 'room') {
-                      navigate(`/room/${item.targetId}`);
-                    } else {
-                      void initiateDirectCall(item.targetId);
-                    }
-                  }}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 self-start rounded-xl border border-white/10 bg-[#12182B] px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#19213A] sm:self-center transition-colors whitespace-nowrap"
-                >
-                  {item.kind === 'room' ? (
-                    <>
-                      <Video className="h-3.5 w-3.5" />
-                      <span>Open Room</span>
-                    </>
-                  ) : (
-                    <>
-                      <Phone className="h-3.5 w-3.5" />
-                      <span>Dial</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            ))}
+                  <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+                    {(hasNotes || hasTranscript) && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRecordId(item.id)}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-indigo-500/35 bg-indigo-500/15 px-3.5 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-500/25 transition-colors whitespace-nowrap"
+                      >
+                        <FileText className="h-3.5 w-3.5" />
+                        <span>{hasNotes ? 'View Notes' : 'Transcript & Notes'}</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (item.kind === 'room') {
+                          navigate(`/room/${item.targetId}`);
+                        } else {
+                          void initiateDirectCall(item.targetId);
+                        }
+                      }}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#12182B] px-3.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#19213A] transition-colors whitespace-nowrap"
+                    >
+                      {item.kind === 'room' ? (
+                        <>
+                          <Video className="h-3.5 w-3.5" />
+                          <span>Open Room</span>
+                        </>
+                      ) : (
+                        <>
+                          <Phone className="h-3.5 w-3.5" />
+                          <span>Dial</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
+
+      <HistoryNotesModal
+        record={selectedRecord}
+        open={Boolean(selectedRecord)}
+        onClose={() => setSelectedRecordId(null)}
+      />
     </div>
   );
 };
