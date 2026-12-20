@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   AudioLines,
+  BarChart3,
   Check,
   Circle,
   Copy,
@@ -19,8 +20,10 @@ import {
   Minimize2,
   Monitor,
   MonitorOff,
+  Palette,
   PanelLeft,
   PhoneOff,
+  PictureInPicture2,
   Settings2,
   Share2,
   Signal,
@@ -48,8 +51,15 @@ import {
 } from '../components/ReactionsOverlay';
 import { RoomChatPanel } from '../components/RoomChatPanel';
 import { RoomParticipantsPanel } from '../components/RoomParticipantsPanel';
+import { RoomPollsPanel } from '../components/RoomPollsPanel';
+import { RoomThemePanel } from '../components/RoomThemePanel';
 import { InterimCaptionItem, TranscriptPanel } from '../components/TranscriptPanel';
 import { VideoTile } from '../components/VideoTile';
+import {
+  DEFAULT_ROOM_THEME,
+  normalizeRoomThemeConfig,
+  resolveRoomThemeAppearance,
+} from '../constants/roomThemes';
 import { useNexora } from '../context/NexoraContext';
 import { useAudioLevel } from '../hooks/useAudioLevel';
 import { useCallKeyboardShortcuts } from '../hooks/useCallKeyboardShortcuts';
@@ -67,17 +77,21 @@ import {
   verifyRoomPasscode,
 } from '../services/api';
 import {
+  ChatAttachment,
   ChatMessage,
   ConnectionQualityMetrics,
   FloatingReaction,
   GeneratedMeetingNotes,
   MeetingLayoutMode,
   RoomParticipant,
+  RoomPoll,
   RoomSummary,
+  RoomThemeConfig,
   TranscriptEntry,
   WaitingGuest,
 } from '../types/nexora';
 import { copyTextToClipboard, formatDuration } from '../utils/formatters';
+import { playSoundCue } from '../utils/soundCues';
 import { PeerEngine } from '../webrtc/PeerEngine';
 
 const MEETING_SHORTCUTS: ShortcutEntry[] = [
@@ -88,6 +102,7 @@ const MEETING_SHORTCUTS: ShortcutEntry[] = [
   { keys: 'C', label: 'Toggle live chat panel' },
   { keys: 'P', label: 'Toggle participants panel' },
   { keys: 'L', label: 'Switch gallery / spotlight layout' },
+  { keys: 'G', label: 'Open room theme customizer' },
   { keys: 'T', label: 'Toggle live transcript panel' },
   { keys: 'N', label: 'Toggle AI meeting notes panel' },
   { keys: 'R', label: 'Start / stop recording download' },
@@ -96,7 +111,7 @@ const MEETING_SHORTCUTS: ShortcutEntry[] = [
 ];
 
 type RoomStage = 'loading' | 'error' | 'prejoin' | 'waiting' | 'active';
-type SideTab = 'chat' | 'participants' | 'transcript' | 'notes';
+type SideTab = 'chat' | 'participants' | 'polls' | 'transcript' | 'notes';
 
 export const MeetingRoomPage: React.FC = () => {
   const { roomId = '' } = useParams<{ roomId: string }>();
@@ -157,6 +172,7 @@ export const MeetingRoomPage: React.FC = () => {
   const [participants, setParticipants] = useState<RoomParticipant[]>([]);
   const [waiting, setWaiting] = useState<WaitingGuest[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [polls, setPolls] = useState<RoomPoll[]>([]);
   const [transcriptEntries, setTranscriptEntries] = useState<TranscriptEntry[]>([]);
   const [remoteInterims, setRemoteInterims] = useState<
     Record<string, InterimCaptionItem & { expiresAt: number }>
@@ -170,8 +186,10 @@ export const MeetingRoomPage: React.FC = () => {
   const [sidePanelOpen, setSidePanelOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<SideTab>('chat');
   const [unreadCount, setUnreadCount] = useState(0);
+  const [unreadPollsCount, setUnreadPollsCount] = useState(0);
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [effectsOpen, setEffectsOpen] = useState(false);
+  const [themeOpen, setThemeOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [reactionsOpen, setReactionsOpen] = useState(false);
   const [reactions, setReactions] = useState<FloatingReaction[]>([]);
@@ -187,6 +205,7 @@ export const MeetingRoomPage: React.FC = () => {
   const stageRef = useRef<RoomStage>('loading');
   const sidePanelOpenRef = useRef(false);
   const activeTabRef = useRef<SideTab>('chat');
+  const soundCuesEnabledRef = useRef(preferences.soundCuesEnabled !== false);
   const joinedAtRef = useRef<number>(0);
   const peerEnginesRef = useRef<Map<string, PeerEngine>>(new Map());
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -198,6 +217,7 @@ export const MeetingRoomPage: React.FC = () => {
   stageRef.current = stage;
   sidePanelOpenRef.current = sidePanelOpen;
   activeTabRef.current = activeTab;
+  soundCuesEnabledRef.current = preferences.soundCuesEnabled !== false;
   effectiveStreamRef.current = background.effectiveStream;
   effectiveAudioStreamRef.current = noiseSuppression.effectiveStream;
   screenSharingRef.current = media.mediaState.screenSharing;
@@ -433,6 +453,7 @@ export const MeetingRoomPage: React.FC = () => {
       participants: RoomParticipant[];
       messages: ChatMessage[];
       transcript?: TranscriptEntry[];
+      polls?: RoomPoll[];
     }) => {
       if (payload.roomId !== normalizedRoomId) return;
       joinedAtRef.current = Date.now();
@@ -440,8 +461,10 @@ export const MeetingRoomPage: React.FC = () => {
       setHostId(payload.hostId);
       setParticipants(payload.participants);
       setMessages(payload.messages);
+      setPolls(payload.polls || []);
       setTranscriptEntries(payload.transcript || []);
       setStage('active');
+      playSoundCue('connected', soundCuesEnabledRef.current);
 
       const outgoingStream = getOutgoingStream();
 
@@ -549,6 +572,7 @@ export const MeetingRoomPage: React.FC = () => {
 
     const handleEnded = (payload: { roomId: string; reason: string }) => {
       if (payload.roomId !== normalizedRoomId) return;
+      playSoundCue('ended', soundCuesEnabledRef.current);
       cleanupPeers();
       media.stopAllMedia();
       pushToast({ type: 'info', title: 'Meeting Ended', message: payload.reason });
@@ -561,6 +585,9 @@ export const MeetingRoomPage: React.FC = () => {
         if (prev.some((m) => m.id === message.id)) return prev;
         return [...prev, message];
       });
+      if (message.senderId !== userId) {
+        playSoundCue('notification', soundCuesEnabledRef.current);
+      }
       if (!sidePanelOpenRef.current || activeTabRef.current !== 'chat') {
         setUnreadCount((c) => c + 1);
       }
@@ -605,6 +632,7 @@ export const MeetingRoomPage: React.FC = () => {
       setParticipants((prev) => {
         const target = prev.find((p) => p.userId === payload.userId);
         if (payload.raised && payload.userId !== userId && target && !target.handRaised) {
+          playSoundCue('notification', soundCuesEnabledRef.current);
           pushToast({
             type: 'info',
             title: 'Hand Raised',
@@ -723,6 +751,35 @@ export const MeetingRoomPage: React.FC = () => {
       }
     };
 
+    const handlePollCreated = (poll: RoomPoll) => {
+      if (poll.roomId !== normalizedRoomId) return;
+      setPolls((prev) => {
+        if (prev.some((p) => p.id === poll.id)) return prev;
+        return [poll, ...prev];
+      });
+      if (!sidePanelOpenRef.current || activeTabRef.current !== 'polls') {
+        setUnreadPollsCount((c) => c + 1);
+      }
+      if (poll.createdBy !== userId) {
+        playSoundCue('notification', soundCuesEnabledRef.current);
+        pushToast({
+          type: 'info',
+          title: 'New Room Poll',
+          message: `${poll.createdByName}: "${poll.question}"`,
+        });
+      }
+    };
+
+    const handlePollUpdated = (poll: RoomPoll) => {
+      if (poll.roomId !== normalizedRoomId) return;
+      setPolls((prev) => prev.map((p) => (p.id === poll.id ? poll : p)));
+    };
+
+    const handlePollClosed = (poll: RoomPoll) => {
+      if (poll.roomId !== normalizedRoomId) return;
+      setPolls((prev) => prev.map((p) => (p.id === poll.id ? poll : p)));
+    };
+
     socket.on('room:admitted', handleAdmitted);
     socket.on('room:denied', handleDenied);
     socket.on('room:participant-joined', handleParticipantJoined);
@@ -732,6 +789,9 @@ export const MeetingRoomPage: React.FC = () => {
     socket.on('room:reaction', handleReaction);
     socket.on('room:muted-all', handleMutedAll);
     socket.on('room:all-hands-lowered', handleAllHandsLowered);
+    socket.on('room:poll-created', handlePollCreated);
+    socket.on('room:poll-updated', handlePollUpdated);
+    socket.on('room:poll-closed', handlePollClosed);
     socket.on('room:waiting-updated', handleWaitingUpdated);
     socket.on('room:host-changed', handleHostChanged);
     socket.on('room:lock-changed', handleLockChanged);
@@ -753,6 +813,9 @@ export const MeetingRoomPage: React.FC = () => {
       socket.off('room:reaction', handleReaction);
       socket.off('room:muted-all', handleMutedAll);
       socket.off('room:all-hands-lowered', handleAllHandsLowered);
+      socket.off('room:poll-created', handlePollCreated);
+      socket.off('room:poll-updated', handlePollUpdated);
+      socket.off('room:poll-closed', handlePollClosed);
       socket.off('room:waiting-updated', handleWaitingUpdated);
       socket.off('room:host-changed', handleHostChanged);
       socket.off('room:lock-changed', handleLockChanged);
@@ -811,6 +874,7 @@ export const MeetingRoomPage: React.FC = () => {
           waiting?: WaitingGuest[];
           messages?: ChatMessage[];
           transcript?: TranscriptEntry[];
+          polls?: RoomPoll[];
         }) => {
           setJoining(false);
           if (!res?.ok) {
@@ -833,8 +897,10 @@ export const MeetingRoomPage: React.FC = () => {
           setParticipants(res.participants || []);
           setWaiting(res.waiting || []);
           setMessages(res.messages || []);
+          setPolls(res.polls || []);
           setTranscriptEntries(res.transcript || []);
           setStage('active');
+          playSoundCue('connected', soundCuesEnabledRef.current);
 
           const outgoingStream = getOutgoingStream();
           for (const peer of res.participants || []) {
@@ -1013,6 +1079,7 @@ export const MeetingRoomPage: React.FC = () => {
       recorder.stopRecording();
     }
     if (stage === 'active' && joinedAtRef.current) {
+      playSoundCue('ended', soundCuesEnabledRef.current);
       const historyId = `room-${normalizedRoomId}-${joinedAtRef.current}`;
       const durationSec = Math.max(1, Math.floor((Date.now() - joinedAtRef.current) / 1000));
       recordHistory({
@@ -1059,8 +1126,119 @@ export const MeetingRoomPage: React.FC = () => {
     await handleCopyInvite();
   };
 
-  const handleSendMessage = (text: string) => {
-    socket?.emit('chat:send', { roomId: normalizedRoomId, text });
+  const handleSendMessage = (text: string, attachment?: Omit<ChatAttachment, 'id'>) => {
+    socket?.emit('chat:send', { roomId: normalizedRoomId, text, attachment });
+  };
+
+  const handleCreatePoll = (input: {
+    question: string;
+    options: string[];
+    allowMultiple: boolean;
+  }) => {
+    socket?.emit(
+      'room:poll-create',
+      {
+        roomId: normalizedRoomId,
+        question: input.question,
+        options: input.options,
+        allowMultiple: input.allowMultiple,
+      },
+      (res?: { ok?: boolean; error?: string }) => {
+        if (res && res.ok === false) {
+          pushToast({
+            type: 'error',
+            title: 'Poll Error',
+            message: res.error || 'Could not create poll.',
+          });
+        }
+      }
+    );
+  };
+
+  const handleVotePoll = (pollId: string, optionId: string) => {
+    socket?.emit(
+      'room:poll-vote',
+      { roomId: normalizedRoomId, pollId, optionId },
+      (res?: { ok?: boolean; error?: string }) => {
+        if (res && res.ok === false) {
+          pushToast({
+            type: 'error',
+            title: 'Vote Failed',
+            message: res.error || 'Unable to record vote.',
+          });
+        }
+      }
+    );
+  };
+
+  const handleClosePoll = (pollId: string) => {
+    socket?.emit(
+      'room:poll-close',
+      { roomId: normalizedRoomId, pollId },
+      (res?: { ok?: boolean; error?: string }) => {
+        if (res && res.ok === false) {
+          pushToast({
+            type: 'error',
+            title: 'Close Poll Failed',
+            message: res.error || 'Unable to close poll.',
+          });
+        }
+      }
+    );
+  };
+
+  const handleTogglePictureInPicture = async () => {
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+        return;
+      }
+      if (!document.pictureInPictureEnabled) {
+        pushToast({
+          type: 'warning',
+          title: 'Picture-in-Picture Unavailable',
+          message: 'Your browser does not allow Picture-in-Picture in this window.',
+        });
+        return;
+      }
+      const videos = Array.from(
+        containerRef.current?.querySelectorAll('video') || []
+      ) as HTMLVideoElement[];
+      const targetVideo =
+        videos.find((el) => {
+          const stream = el.srcObject;
+          return (
+            !el.muted &&
+            stream instanceof MediaStream &&
+            stream.getVideoTracks().some((t) => t.readyState === 'live') &&
+            el.readyState >= 1
+          );
+        }) ||
+        videos.find((el) => {
+          const stream = el.srcObject;
+          return (
+            stream instanceof MediaStream &&
+            stream.getVideoTracks().some((t) => t.readyState === 'live') &&
+            el.readyState >= 1
+          );
+        });
+
+      if (!targetVideo || typeof targetVideo.requestPictureInPicture !== 'function') {
+        pushToast({
+          type: 'warning',
+          title: 'No Active Video Feed',
+          message: 'Turn on a camera or screen share before launching Picture-in-Picture.',
+        });
+        return;
+      }
+      await targetVideo.requestPictureInPicture();
+    } catch {
+      pushToast({
+        type: 'warning',
+        title: 'Picture-in-Picture Blocked',
+        message: 'Could not open floating browser Picture-in-Picture window.',
+      });
+    }
   };
 
   const toggleFullscreen = async () => {
@@ -1086,6 +1264,9 @@ export const MeetingRoomPage: React.FC = () => {
     setSidePanelOpen(true);
     if (tab === 'chat') {
       setUnreadCount(0);
+    }
+    if (tab === 'polls') {
+      setUnreadPollsCount(0);
     }
   };
 
@@ -1216,6 +1397,55 @@ export const MeetingRoomPage: React.FC = () => {
     });
   };
 
+  const roomTheme = useMemo(
+    () => normalizeRoomThemeConfig(preferences.roomTheme),
+    [preferences.roomTheme]
+  );
+  const themeAppearance = useMemo(
+    () => resolveRoomThemeAppearance(roomTheme),
+    [roomTheme]
+  );
+  const hasCustomRoomTheme =
+    roomTheme.accentId !== DEFAULT_ROOM_THEME.accentId ||
+    roomTheme.wallpaperId !== DEFAULT_ROOM_THEME.wallpaperId;
+
+  const handleChangeRoomTheme = (nextTheme: RoomThemeConfig) => {
+    void updatePreferences({ roomTheme: nextTheme });
+  };
+
+  const renderRoomBackdrop = () => (
+    <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
+      <div
+        className="absolute inset-0 bg-cover bg-center"
+        style={{
+          backgroundImage: themeAppearance.wallpaperMeshBackground,
+          filter: themeAppearance.blurPx > 0 ? `blur(${themeAppearance.blurPx}px)` : undefined,
+          transform: themeAppearance.blurPx > 0 ? 'scale(1.06)' : undefined,
+        }}
+      />
+      {themeAppearance.wallpaperImageUrl && (
+        <img
+          src={themeAppearance.wallpaperImageUrl}
+          alt=""
+          referrerPolicy="no-referrer"
+          className="absolute inset-0 h-full w-full object-cover"
+          style={{
+            filter: themeAppearance.blurPx > 0 ? `blur(${themeAppearance.blurPx}px)` : undefined,
+            transform: themeAppearance.blurPx > 0 ? 'scale(1.06)' : undefined,
+          }}
+        />
+      )}
+      <div
+        className="absolute inset-0"
+        style={{ backgroundColor: `rgba(7, 9, 19, ${themeAppearance.scrimOpacity})` }}
+      />
+      <div
+        className="absolute inset-0"
+        style={{ backgroundImage: themeAppearance.ambientGlowGradient }}
+      />
+    </div>
+  );
+
   useCallKeyboardShortcuts(stage === 'active', {
     onToggleAudio: handleToggleAudio,
     onToggleVideo: handleToggleVideo,
@@ -1227,6 +1457,7 @@ export const MeetingRoomPage: React.FC = () => {
     onToggleNotes: () => openPanelTab('notes'),
     onToggleRecord: recorder.toggleRecording,
     onToggleLayout: handleToggleLayout,
+    onToggleTheme: () => setThemeOpen((open) => !open),
     onToggleFullscreen: () => void toggleFullscreen(),
     onToggleHelp: () => setShortcutsOpen((open) => !open),
   });
@@ -1263,21 +1494,42 @@ export const MeetingRoomPage: React.FC = () => {
 
   if (stage === 'prejoin' || stage === 'waiting') {
     return (
-      <div className="flex min-h-screen flex-col bg-[#070913] text-slate-100">
-        <header className="flex h-16 items-center justify-between border-b border-white/10 px-4 sm:px-8">
+      <div className="relative flex min-h-screen flex-col overflow-hidden bg-[#070913] text-slate-100">
+        {renderRoomBackdrop()}
+        <div
+          aria-hidden="true"
+          className="relative z-10 h-0.5 w-full shrink-0"
+          style={{ backgroundImage: themeAppearance.accentGradient }}
+        />
+        <header className="relative z-10 flex h-16 items-center justify-between border-b border-white/10 bg-[#0B0F1A]/75 px-4 sm:px-8 backdrop-blur-md">
           <Link to="/" onClick={handleLeaveMeeting}>
             <NexoraLogo />
           </Link>
-          <Link
-            to="/"
-            onClick={handleLeaveMeeting}
-            className="text-xs font-medium text-slate-400 hover:text-slate-100 transition-colors"
-          >
-            Back to Dashboard
-          </Link>
+          <div className="flex items-center gap-4">
+            <button
+              type="button"
+              onClick={() => setThemeOpen(true)}
+              aria-label="Customize room theme"
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                hasCustomRoomTheme
+                  ? 'border-cyan-400/50 bg-[#12182B]/90 text-cyan-200 hover:bg-[#19213A]'
+                  : 'border-white/10 bg-[#12182B]/90 text-slate-200 hover:bg-[#19213A]'
+              }`}
+            >
+              <Palette className="h-3.5 w-3.5" />
+              <span>Theme</span>
+            </button>
+            <Link
+              to="/"
+              onClick={handleLeaveMeeting}
+              className="text-xs font-medium text-slate-300 hover:text-slate-100 transition-colors"
+            >
+              Back to Dashboard
+            </Link>
+          </div>
         </header>
 
-        <main className="mx-auto flex w-full max-w-5xl flex-1 items-center px-4 py-8 sm:px-8">
+        <main className="relative z-10 mx-auto flex w-full max-w-5xl flex-1 items-center px-4 py-8 sm:px-8">
           <div className="grid w-full grid-cols-1 gap-8 lg:grid-cols-12 items-center">
             <div className="space-y-4 lg:col-span-7">
               <VideoTile
@@ -1372,6 +1624,19 @@ export const MeetingRoomPage: React.FC = () => {
                   </button>
                   <button
                     type="button"
+                    onClick={() => setThemeOpen(true)}
+                    aria-label="Room theme customizer"
+                    className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                      hasCustomRoomTheme
+                        ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+                        : 'border-white/10 bg-[#12182B] text-slate-200 hover:bg-[#19213A]'
+                    }`}
+                  >
+                    <Palette className="h-3.5 w-3.5" />
+                    <span>Theme</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setDevicesOpen(true)}
                     className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#12182B] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-[#19213A]"
                   >
@@ -1388,7 +1653,7 @@ export const MeetingRoomPage: React.FC = () => {
               )}
             </div>
 
-            <div className="rounded-2xl border border-white/10 bg-[#0D1221] p-6 sm:p-8 lg:col-span-5">
+            <div className="rounded-2xl border border-white/10 bg-[#0D1221]/90 p-6 sm:p-8 backdrop-blur-md lg:col-span-5">
               {stage === 'waiting' ? (
                 <div className="space-y-4 text-center">
                   <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full border border-cyan-500/30 bg-cyan-500/10 text-cyan-300">
@@ -1451,7 +1716,8 @@ export const MeetingRoomPage: React.FC = () => {
                   <button
                     type="submit"
                     disabled={joining || socketStatus !== 'connected'}
-                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50 transition-colors"
+                    style={{ backgroundImage: themeAppearance.accentGradient }}
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-medium text-white shadow-sm hover:opacity-95 disabled:opacity-50 transition-opacity"
                   >
                     <Video className="h-4 w-4" />
                     <span>{joining ? 'Joining...' : 'Join Meeting'}</span>
@@ -1500,6 +1766,13 @@ export const MeetingRoomPage: React.FC = () => {
           noiseGateOpen={noiseSuppression.gateOpen}
           onSelectNoiseSuppressionMode={noiseSuppression.setMode}
         />
+
+        <RoomThemePanel
+          open={themeOpen}
+          theme={roomTheme}
+          onChangeTheme={handleChangeRoomTheme}
+          onClose={() => setThemeOpen(false)}
+        />
       </div>
     );
   }
@@ -1525,10 +1798,18 @@ export const MeetingRoomPage: React.FC = () => {
   return (
     <div
       ref={containerRef}
-      className="flex h-screen flex-col overflow-hidden bg-[#070913] text-slate-100"
+      className="relative flex h-screen flex-col overflow-hidden bg-[#070913] text-slate-100"
     >
+      {renderRoomBackdrop()}
+
+      <div
+        aria-hidden="true"
+        className="relative z-10 h-0.5 w-full shrink-0"
+        style={{ backgroundImage: themeAppearance.accentGradient }}
+      />
+
       {/* Top Meeting Header */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-white/10 bg-[#0B0F1A]/95 px-3 sm:px-5">
+      <header className="relative z-10 flex h-14 shrink-0 items-center justify-between gap-3 border-b border-white/10 bg-[#0B0F1A]/85 px-3 sm:px-5 backdrop-blur-md">
         <div className="flex min-w-0 items-center gap-3">
           <NexoraLogo compact />
           <div className="min-w-0">
@@ -1556,6 +1837,21 @@ export const MeetingRoomPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setThemeOpen(true)}
+            aria-label="Room theme customizer"
+            title="Room Theme Customizer (G)"
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              hasCustomRoomTheme
+                ? 'border-cyan-400/50 bg-[#12182B]/90 text-cyan-200 hover:bg-[#19213A]'
+                : 'border-white/10 bg-[#12182B] text-slate-200 hover:bg-[#19213A]'
+            }`}
+          >
+            <Palette className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Theme</span>
+          </button>
+
           <button
             type="button"
             onClick={handleToggleLayout}
@@ -1607,6 +1903,16 @@ export const MeetingRoomPage: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => void handleTogglePictureInPicture()}
+            aria-label="Picture in Picture"
+            title="Picture-in-Picture window"
+            className="hidden sm:inline-flex min-h-[36px] items-center rounded-xl border border-white/10 bg-[#12182B] px-2.5 py-1.5 text-slate-200 hover:bg-[#19213A] transition-colors"
+          >
+            <PictureInPicture2 className="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShortcutsOpen(true)}
             aria-label="Keyboard shortcuts"
             title="Keyboard shortcuts (?)"
@@ -1627,7 +1933,7 @@ export const MeetingRoomPage: React.FC = () => {
       </header>
 
       {/* Main Content Area: Video Grid + Reactions Overlay + Optional Side Panel */}
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div className="relative z-10 flex min-h-0 flex-1 overflow-hidden">
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="relative flex-1 overflow-y-auto p-3 sm:p-5">
             <ReactionsOverlay reactions={reactions} />
@@ -1720,14 +2026,19 @@ export const MeetingRoomPage: React.FC = () => {
 
         {/* Responsive Side Drawer / Panel */}
         {sidePanelOpen && (
-          <aside className="fixed inset-y-14 right-0 z-30 flex w-full max-w-xs flex-col border-l border-white/10 bg-[#0B0F1A] shadow-2xl sm:w-80 lg:static lg:inset-auto">
-            <div className="grid grid-cols-4 gap-1 border-b border-white/10 p-1.5">
+          <aside className="fixed inset-y-14 right-0 z-30 flex w-full max-w-xs flex-col border-l border-white/10 bg-[#0B0F1A]/90 shadow-2xl backdrop-blur-md sm:w-80 lg:static lg:inset-auto">
+            <div className="grid grid-cols-5 gap-1 border-b border-white/10 p-1.5">
               <button
                 type="button"
                 onClick={() => openPanelTab('chat')}
+                style={
+                  activeTab === 'chat'
+                    ? { backgroundImage: themeAppearance.accentGradient }
+                    : undefined
+                }
                 className={`rounded-lg py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                   activeTab === 'chat'
-                    ? 'bg-indigo-600 text-white'
+                    ? 'text-white shadow-sm'
                     : 'text-slate-400 hover:text-slate-100'
                 }`}
               >
@@ -1736,9 +2047,14 @@ export const MeetingRoomPage: React.FC = () => {
               <button
                 type="button"
                 onClick={() => openPanelTab('participants')}
+                style={
+                  activeTab === 'participants'
+                    ? { backgroundImage: themeAppearance.accentGradient }
+                    : undefined
+                }
                 className={`rounded-lg py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                   activeTab === 'participants'
-                    ? 'bg-indigo-600 text-white'
+                    ? 'text-white shadow-sm'
                     : 'text-slate-400 hover:text-slate-100'
                 }`}
               >
@@ -1746,25 +2062,51 @@ export const MeetingRoomPage: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => openPanelTab('transcript')}
+                onClick={() => openPanelTab('polls')}
+                style={
+                  activeTab === 'polls'
+                    ? { backgroundImage: themeAppearance.accentGradient }
+                    : undefined
+                }
                 className={`rounded-lg py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                  activeTab === 'transcript'
-                    ? 'bg-indigo-600 text-white'
+                  activeTab === 'polls'
+                    ? 'text-white shadow-sm'
                     : 'text-slate-400 hover:text-slate-100'
                 }`}
               >
-                Transcript
+                Polls
+              </button>
+              <button
+                type="button"
+                onClick={() => openPanelTab('transcript')}
+                style={
+                  activeTab === 'transcript'
+                    ? { backgroundImage: themeAppearance.accentGradient }
+                    : undefined
+                }
+                className={`rounded-lg py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  activeTab === 'transcript'
+                    ? 'text-white shadow-sm'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                Live
               </button>
               <button
                 type="button"
                 onClick={() => openPanelTab('notes')}
+                style={
+                  activeTab === 'notes'
+                    ? { backgroundImage: themeAppearance.accentGradient }
+                    : undefined
+                }
                 className={`rounded-lg py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
                   activeTab === 'notes'
-                    ? 'bg-indigo-600 text-white'
+                    ? 'text-white shadow-sm'
                     : 'text-slate-400 hover:text-slate-100'
                 }`}
               >
-                AI Notes
+                Notes
               </button>
             </div>
 
@@ -1810,6 +2152,16 @@ export const MeetingRoomPage: React.FC = () => {
                   onEndMeetingForAll={() =>
                     socket?.emit('room:end-all', { roomId: normalizedRoomId })
                   }
+                />
+              ) : activeTab === 'polls' ? (
+                <RoomPollsPanel
+                  polls={polls}
+                  currentUserId={userId}
+                  isHost={hostId === userId}
+                  onCreatePoll={handleCreatePoll}
+                  onVote={handleVotePoll}
+                  onClosePoll={handleClosePoll}
+                  onClose={() => setSidePanelOpen(false)}
                 />
               ) : activeTab === 'transcript' ? (
                 <TranscriptPanel
@@ -1864,7 +2216,7 @@ export const MeetingRoomPage: React.FC = () => {
       </div>
 
       {/* Bottom Meeting Controls Dock */}
-      <footer className="flex shrink-0 items-center justify-center border-t border-white/10 bg-[#0B0F1A]/95 px-3 py-2.5 sm:px-6 sm:py-3">
+      <footer className="relative z-10 flex shrink-0 items-center justify-center border-t border-white/10 bg-[#0B0F1A]/85 px-3 py-2.5 backdrop-blur-md sm:px-6 sm:py-3">
         <div className="flex flex-wrap items-center justify-center gap-2 sm:gap-3">
           <button
             type="button"
@@ -2037,6 +2389,26 @@ export const MeetingRoomPage: React.FC = () => {
 
           <button
             type="button"
+            onClick={() => openPanelTab('polls')}
+            aria-label="Toggle polls panel"
+            aria-pressed={sidePanelOpen && activeTab === 'polls'}
+            className={`relative inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+              sidePanelOpen && activeTab === 'polls'
+                ? 'border-indigo-500/50 bg-indigo-500/20 text-indigo-200'
+                : 'border-white/10 bg-[#141A2E] text-slate-100 hover:bg-[#1B233D]'
+            }`}
+          >
+            <BarChart3 className="h-4 w-4" />
+            <span className="hidden md:inline">Polls</span>
+            {(unreadPollsCount > 0 || polls.some((p) => !p.closed)) && (
+              <span className="font-mono text-[11px] font-semibold text-cyan-300 tabular-nums">
+                ({unreadPollsCount > 0 ? unreadPollsCount : polls.filter((p) => !p.closed).length})
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
             onClick={handleToggleCaptions}
             aria-label={captionsVisible ? 'Hide live captions' : 'Show live captions'}
             aria-pressed={captionsVisible}
@@ -2199,6 +2571,12 @@ export const MeetingRoomPage: React.FC = () => {
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
         shortcuts={MEETING_SHORTCUTS}
+      />
+      <RoomThemePanel
+        open={themeOpen}
+        theme={roomTheme}
+        onChangeTheme={handleChangeRoomTheme}
+        onClose={() => setThemeOpen(false)}
       />
     </div>
   );

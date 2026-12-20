@@ -60,9 +60,57 @@ export const roomMediaUpdateSchema = z.object({
   mediaState: mediaStateSchema,
 });
 
-export const chatSendSchema = z.object({
+export const MAX_CHAT_ATTACHMENT_BYTES = 512 * 1024;
+
+export const ALLOWED_CHAT_ATTACHMENT_MIMES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'application/pdf',
+  'text/plain',
+  'text/markdown',
+  'text/csv',
+  'application/json',
+] as const;
+
+export const chatAttachmentSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  mimeType: z.enum(ALLOWED_CHAT_ATTACHMENT_MIMES),
+  size: z.number().int().positive().max(MAX_CHAT_ATTACHMENT_BYTES),
+  dataBase64: z
+    .string()
+    .min(1)
+    .max(720_000)
+    .regex(/^[A-Za-z0-9+/=]+$/, 'Invalid base64 attachment payload'),
+});
+
+export const chatSendSchema = z
+  .object({
+    roomId: roomIdParamSchema,
+    text: z.string().trim().max(1000).optional().default(''),
+    attachment: chatAttachmentSchema.optional(),
+  })
+  .refine((data) => data.text.trim().length > 0 || Boolean(data.attachment), {
+    message: 'Message text or file attachment is required.',
+  });
+
+export const roomPollCreateSchema = z.object({
   roomId: roomIdParamSchema,
-  text: z.string().trim().min(1).max(1000),
+  question: z.string().trim().min(1).max(200),
+  options: z.array(z.string().trim().min(1).max(80)).min(2).max(6),
+  allowMultiple: z.boolean().optional().default(false),
+});
+
+export const roomPollVoteSchema = z.object({
+  roomId: roomIdParamSchema,
+  pollId: z.string().uuid(),
+  optionId: z.string().trim().min(1).max(32),
+});
+
+export const roomPollCloseSchema = z.object({
+  roomId: roomIdParamSchema,
+  pollId: z.string().uuid(),
 });
 
 export const ALLOWED_REACTION_EMOJIS = ['👍', '👏', '❤️', '😂', '🎉', '🤔'] as const;

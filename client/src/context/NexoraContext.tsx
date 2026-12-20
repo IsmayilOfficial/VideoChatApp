@@ -3,9 +3,11 @@ import { io, Socket } from 'socket.io-client';
 import { createMeetingRoom, createSession, fetchIceConfig } from '../services/api';
 import {
   appendCallHistory,
+  BackupImportResult,
   clearCallHistory,
   deleteContact,
   deleteScheduledMeeting,
+  importWorkspaceBackup,
   loadCallHistory,
   loadContacts,
   loadPreferences,
@@ -18,6 +20,7 @@ import {
   toggleActionItemInRecord,
   toggleContactFavorite,
 } from '../services/storage';
+import { playSoundCue, startRingingLoop } from '../utils/soundCues';
 import {
   CallHistoryEntry,
   ConnectionQualityMetrics,
@@ -75,6 +78,7 @@ interface NexoraContextValue {
   }) => ScheduledMeeting;
   removeScheduledMeeting: (id: string) => void;
   launchScheduledMeeting: (meeting: ScheduledMeeting) => Promise<RoomSummary | null>;
+  restoreWorkspaceBackup: (raw: unknown) => BackupImportResult;
   toasts: ToastItem[];
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
@@ -324,6 +328,18 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [pushToast, sessionToken]
   );
 
+  const restoreWorkspaceBackup = useCallback((raw: unknown): BackupImportResult => {
+    const res = importWorkspaceBackup(raw);
+    if (res.ok) {
+      setPreferences(loadPreferences());
+      setContacts(loadContacts());
+      setScheduledMeetings(loadScheduledMeetings());
+      setHistory(loadCallHistory());
+      setSavedRecords(loadSavedMeetingRecords());
+    }
+    return res;
+  }, []);
+
   const cleanupDirectCall = useCallback(
     (finalStatus?: CallHistoryEntry['status']) => {
       const active = activeDirectPeerRef.current;
@@ -376,6 +392,26 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }, 1000);
     return () => clearInterval(timer);
   }, [directCallPhase, activeDirectPeer]);
+
+  // Web Audio sound cues for call ringtones, connect, and hangup
+  const prevDirectPhaseRef = useRef<DirectCallPhase>('idle');
+  useEffect(() => {
+    const enabled = preferences.soundCuesEnabled !== false;
+    const prev = prevDirectPhaseRef.current;
+    prevDirectPhaseRef.current = directCallPhase;
+
+    if (directCallPhase === 'incoming_ringing') {
+      return startRingingLoop('incoming_ring', enabled);
+    }
+    if (directCallPhase === 'outgoing_ringing') {
+      return startRingingLoop('outgoing_ring', enabled);
+    }
+    if (directCallPhase === 'connected' && prev !== 'connected') {
+      playSoundCue('connected', enabled);
+    } else if (directCallPhase === 'idle' && (prev === 'connected' || prev === 'connecting')) {
+      playSoundCue('ended', enabled);
+    }
+  }, [directCallPhase, preferences.soundCuesEnabled]);
 
   const setupPeerEngine = useCallback(
     (params: {
@@ -962,6 +998,7 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         createScheduledMeeting: handleCreateScheduledMeeting,
         removeScheduledMeeting: handleRemoveScheduledMeeting,
         launchScheduledMeeting,
+        restoreWorkspaceBackup,
         toasts,
         pushToast,
         dismissToast,

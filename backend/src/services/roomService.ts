@@ -1,9 +1,12 @@
 import crypto from 'crypto';
+import { MAX_CHAT_ATTACHMENT_BYTES } from '../middleware/validation';
 import {
+  ChatAttachment,
   ChatMessage,
   MediaState,
   Room,
   RoomParticipant,
+  RoomPoll,
   RoomPublicSummary,
   TranscriptEntry,
   WaitingGuest,
@@ -12,6 +15,7 @@ import { hashRoomPasscode, sanitizeDisplayName, verifyRoomPasscode } from './tok
 
 const ROOM_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
 const MAX_ROOM_MESSAGES = 200;
+const MAX_ROOM_POLLS = 30;
 const MAX_ROOM_TRANSCRIPTS = 500;
 
 function generateRoomCode(): string {
@@ -62,6 +66,7 @@ export class RoomService {
       participants: new Map(),
       waiting: new Map(),
       messages: [],
+      polls: [],
       transcript: [],
     };
 
@@ -286,14 +291,44 @@ export class RoomService {
     return room.participants.get(userId) || null;
   }
 
-  addChatMessage(roomId: string, senderId: string, text: string): ChatMessage | null {
+  addChatMessage(
+    roomId: string,
+    senderId: string,
+    text: string,
+    attachmentInput?: Omit<ChatAttachment, 'id'>
+  ): ChatMessage | null {
     const room = this.getRoom(roomId);
     if (!room) return null;
     const participant = room.participants.get(senderId);
     if (!participant) return null;
 
-    const cleanText = text.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, 1000);
-    if (!cleanText) return null;
+    const cleanText = text
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+      .trim()
+      .slice(0, 1000);
+
+    let attachment: ChatAttachment | undefined;
+    if (attachmentInput) {
+      const byteLength = Buffer.from(attachmentInput.dataBase64, 'base64').byteLength;
+      if (byteLength <= 0 || byteLength > MAX_CHAT_ATTACHMENT_BYTES) {
+        return null;
+      }
+      const safeName = attachmentInput.name
+        .replace(/[/\\<>:"|?*\u0000-\u001F\u007F]/g, '_')
+        .trim()
+        .slice(0, 120);
+      if (!safeName) return null;
+
+      attachment = {
+        id: crypto.randomUUID(),
+        name: safeName,
+        mimeType: attachmentInput.mimeType,
+        size: byteLength,
+        dataBase64: attachmentInput.dataBase64,
+      };
+    }
+
+    if (!cleanText && !attachment) return null;
 
     const msg: ChatMessage = {
       id: crypto.randomUUID(),
@@ -301,6 +336,7 @@ export class RoomService {
       senderId: participant.userId,
       senderName: participant.displayName,
       text: cleanText,
+      ...(attachment ? { attachment } : {}),
       timestamp: Date.now(),
     };
     room.messages.push(msg);
@@ -308,6 +344,100 @@ export class RoomService {
       room.messages.shift();
     }
     return msg;
+  }
+
+  createPoll(
+    roomId: string,
+    creatorId: string,
+    question: string,
+    optionTexts: string[],
+    allowMultiple = false
+  ): RoomPoll | null {
+    const room = this.getRoom(roomId);
+    if (!room) return null;
+    const participant = room.participants.get(creatorId);
+    if (!participant) return null;
+
+    const cleanQuestion = question
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+      .trim()
+      .slice(0, 200);
+    if (!cleanQuestion) return null;
+
+    const cleanOptions = optionTexts
+      .map((opt) =>
+        opt
+          .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+          .trim()
+          .slice(0, 80)
+      )
+      .filter(Boolean);
+    if (cleanOptions.length < 2) return null;
+
+    const poll: RoomPoll = {
+      id: crypto.randomUUID(),
+      roomId: room.id,
+      question: cleanQuestion,
+      options: cleanOptions.slice(0, 6).map((optText, idx) => ({
+        id: `opt-${idx}`,
+        text: optText,
+        voterIds: [],
+      })),
+      allowMultiple: Boolean(allowMultiple),
+      createdBy: participant.userId,
+      createdByName: participant.displayName,
+      createdAt: Date.now(),
+      closed: false,
+    };
+
+    room.polls.push(poll);
+    if (room.polls.length > MAX_ROOM_POLLS) {
+      room.polls.shift();
+    }
+    return poll;
+  }
+
+  votePoll(roomId: string, userId: string, pollId: string, optionId: string): RoomPoll | null {
+    const room = this.getRoom(roomId);
+    if (!room) return null;
+    if (!room.participants.has(userId)) return null;
+
+    const poll = room.polls.find((p) => p.id === pollId);
+    if (!poll || poll.closed) return null;
+
+    const targetOption = poll.options.find((opt) => opt.id === optionId);
+    if (!targetOption) return null;
+
+    const alreadySelected = targetOption.voterIds.includes(userId);
+    if (!poll.allowMultiple) {
+      for (const opt of poll.options) {
+        opt.voterIds = opt.voterIds.filter((id) => id !== userId);
+      }
+      if (!alreadySelected) {
+        targetOption.voterIds.push(userId);
+      }
+    } else {
+      if (alreadySelected) {
+        targetOption.voterIds = targetOption.voterIds.filter((id) => id !== userId);
+      } else {
+        targetOption.voterIds.push(userId);
+      }
+    }
+
+    return poll;
+  }
+
+  closePoll(roomId: string, actorId: string, pollId: string): RoomPoll | null {
+    const room = this.getRoom(roomId);
+    if (!room) return null;
+    if (!room.participants.has(actorId)) return null;
+
+    const poll = room.polls.find((p) => p.id === pollId);
+    if (!poll) return null;
+    if (poll.createdBy !== actorId && room.hostId !== actorId) return null;
+
+    poll.closed = true;
+    return poll;
   }
 
   addTranscriptEntry(

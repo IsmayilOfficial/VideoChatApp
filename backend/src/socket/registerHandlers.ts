@@ -13,6 +13,9 @@ import {
   roomLockSchema,
   roomMediaUpdateSchema,
   roomModerationSchema,
+  roomPollCloseSchema,
+  roomPollCreateSchema,
+  roomPollVoteSchema,
   roomReactionSchema,
   roomTranscriptSchema,
   webrtcIceSchema,
@@ -436,6 +439,7 @@ export function registerSocketHandlers(io: Server): void {
         participants: roomService.serializeParticipants(room),
         waiting: participant.isHost ? roomService.serializeWaiting(room) : [],
         messages: room.messages,
+        polls: room.polls,
         transcript: room.transcript,
       });
     });
@@ -465,6 +469,7 @@ export function registerSocketHandlers(io: Server): void {
         hostId: room.hostId,
         participants: roomService.serializeParticipants(room),
         messages: room.messages,
+        polls: room.polls,
         transcript: room.transcript,
       });
 
@@ -690,7 +695,7 @@ export function registerSocketHandlers(io: Server): void {
       }
     });
 
-    // Live Room Chat
+    // Live Room Chat & Attachments
     socket.on('chat:send', (payload, ack?: (res: unknown) => void) => {
       if (!checkRateLimit(socket)) {
         ack?.({ ok: false, error: 'Rate limit exceeded.' });
@@ -699,14 +704,15 @@ export function registerSocketHandlers(io: Server): void {
 
       const parsed = chatSendSchema.safeParse(payload);
       if (!parsed.success) {
-        ack?.({ ok: false, error: 'Invalid chat message.' });
+        ack?.({ ok: false, error: 'Invalid chat message or attachment.' });
         return;
       }
 
       const message = roomService.addChatMessage(
         parsed.data.roomId,
         userId,
-        parsed.data.text
+        parsed.data.text,
+        parsed.data.attachment
       );
       if (!message) {
         ack?.({ ok: false, error: 'You must be an active participant in this room to chat.' });
@@ -715,6 +721,81 @@ export function registerSocketHandlers(io: Server): void {
 
       io.to(`room:${parsed.data.roomId}`).emit('chat:message', message);
       ack?.({ ok: true, message });
+    });
+
+    // Live Room Polls
+    socket.on('room:poll-create', (payload, ack?: (res: unknown) => void) => {
+      if (!checkRateLimit(socket)) {
+        ack?.({ ok: false, error: 'Rate limit exceeded.' });
+        return;
+      }
+      const parsed = roomPollCreateSchema.safeParse(payload);
+      if (!parsed.success) {
+        ack?.({ ok: false, error: 'Invalid poll details.' });
+        return;
+      }
+
+      const poll = roomService.createPoll(
+        parsed.data.roomId,
+        userId,
+        parsed.data.question,
+        parsed.data.options,
+        parsed.data.allowMultiple
+      );
+      if (!poll) {
+        ack?.({ ok: false, error: 'Must be an active room participant to create a poll.' });
+        return;
+      }
+
+      io.to(`room:${parsed.data.roomId}`).emit('room:poll-created', poll);
+      ack?.({ ok: true, poll });
+    });
+
+    socket.on('room:poll-vote', (payload, ack?: (res: unknown) => void) => {
+      if (!checkRateLimit(socket)) {
+        ack?.({ ok: false, error: 'Rate limit exceeded.' });
+        return;
+      }
+      const parsed = roomPollVoteSchema.safeParse(payload);
+      if (!parsed.success) {
+        ack?.({ ok: false, error: 'Invalid poll vote.' });
+        return;
+      }
+
+      const poll = roomService.votePoll(
+        parsed.data.roomId,
+        userId,
+        parsed.data.pollId,
+        parsed.data.optionId
+      );
+      if (!poll) {
+        ack?.({ ok: false, error: 'Poll is closed or unavailable.' });
+        return;
+      }
+
+      io.to(`room:${parsed.data.roomId}`).emit('room:poll-updated', poll);
+      ack?.({ ok: true, poll });
+    });
+
+    socket.on('room:poll-close', (payload, ack?: (res: unknown) => void) => {
+      if (!checkRateLimit(socket)) {
+        ack?.({ ok: false, error: 'Rate limit exceeded.' });
+        return;
+      }
+      const parsed = roomPollCloseSchema.safeParse(payload);
+      if (!parsed.success) {
+        ack?.({ ok: false, error: 'Invalid poll close request.' });
+        return;
+      }
+
+      const poll = roomService.closePoll(parsed.data.roomId, userId, parsed.data.pollId);
+      if (!poll) {
+        ack?.({ ok: false, error: 'Only the poll creator or room host can close this poll.' });
+        return;
+      }
+
+      io.to(`room:${parsed.data.roomId}`).emit('room:poll-closed', poll);
+      ack?.({ ok: true, poll });
     });
 
     // Live Speech-to-Text Transcript Relay (Rooms & 1:1 Calls)

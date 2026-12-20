@@ -1,16 +1,43 @@
-import React, { useEffect, useState } from 'react';
-import { Camera, Check, Mic, RefreshCw, Shield, Volume2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Bell,
+  Camera,
+  Check,
+  Database,
+  Download,
+  Mic,
+  RefreshCw,
+  Shield,
+  Upload,
+  Volume2,
+} from 'lucide-react';
 import { AudioLevelIndicator } from '../components/AudioLevelIndicator';
 import { VideoTile } from '../components/VideoTile';
 import { useNexora } from '../context/NexoraContext';
 import { useAudioLevel } from '../hooks/useAudioLevel';
 import { useMediaDevices } from '../hooks/useMediaDevices';
 import { useNoiseSuppression } from '../hooks/useNoiseSuppression';
+import { buildWorkspaceBackup } from '../services/storage';
+import { playSoundCue } from '../utils/soundCues';
 import { NOISE_SUPPRESSION_MODE_LIST } from '../webrtc/AudioNoiseProcessor';
 
 export const SettingsPage: React.FC = () => {
-  const { preferences, updatePreferences, userId, iceConfig, socketStatus, pushToast } =
-    useNexora();
+  const {
+    preferences,
+    updatePreferences,
+    userId,
+    iceConfig,
+    socketStatus,
+    pushToast,
+    contacts,
+    scheduledMeetings,
+    history,
+    savedRecords,
+    restoreWorkspaceBackup,
+  } = useNexora();
+
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
 
   const [displayName, setDisplayName] = useState(preferences.displayName);
   const [saving, setSaving] = useState(false);
@@ -72,6 +99,64 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
+  const handleExportBackup = () => {
+    const backup = buildWorkspaceBackup();
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `nexora-backup-${dateStamp}.json`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    URL.revokeObjectURL(url);
+    pushToast({
+      type: 'success',
+      title: 'Workspace Backup Exported',
+      message: `Saved ${contacts.length} contact(s), ${scheduledMeetings.length} scheduled meeting(s), and ${Object.keys(savedRecords).length} transcript record(s).`,
+    });
+  };
+
+  const handleImportBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (file.size > 5 * 1024 * 1024) {
+      setBackupError('Backup file is larger than 5 MB.');
+      return;
+    }
+
+    try {
+      const text = await file.text();
+      const parsed: unknown = JSON.parse(text);
+      const result = restoreWorkspaceBackup(parsed);
+      if (!result.ok) {
+        setBackupError(result.error);
+        pushToast({
+          type: 'error',
+          title: 'Backup Import Failed',
+          message: result.error,
+        });
+        return;
+      }
+      setBackupError(null);
+      pushToast({
+        type: 'success',
+        title: 'Workspace Backup Restored',
+        message: `Merged ${result.summary.contacts} contact(s), ${result.summary.scheduledMeetings} scheduled session(s), and ${result.summary.records} record(s).`,
+      });
+    } catch {
+      setBackupError('Selected file is not valid JSON.');
+      pushToast({
+        type: 'error',
+        title: 'Invalid Backup File',
+        message: 'Could not parse the selected JSON file.',
+      });
+    }
+  };
+
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       {/* Profile & Network Identity */}
@@ -119,6 +204,30 @@ export const SettingsPage: React.FC = () => {
                 className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-indigo-600"
               />
             </label>
+
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#12182B]/70 px-4 py-3">
+              <label className="flex flex-1 cursor-pointer items-center justify-between gap-3">
+                <span className="flex items-center gap-2 text-sm text-slate-200">
+                  <Bell className="h-4 w-4 text-indigo-400" />
+                  <span>Call &amp; Notification Sound Cues</span>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={preferences.soundCuesEnabled !== false}
+                  onChange={(e) =>
+                    void updatePreferences({ soundCuesEnabled: e.target.checked })
+                  }
+                  className="h-4 w-4 rounded border-slate-600 bg-slate-800 text-indigo-600"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => playSoundCue('connected', true)}
+                className="rounded-lg border border-white/10 bg-[#0D1221] px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-[#19223B] transition-colors whitespace-nowrap"
+              >
+                Test Sound
+              </button>
+            </div>
 
             <div className="rounded-xl border border-white/10 bg-[#12182B]/70 px-4 py-3 space-y-2.5">
               <div className="flex items-center justify-between">
@@ -307,6 +416,59 @@ export const SettingsPage: React.FC = () => {
             </select>
           </div>
         </div>
+      </section>
+
+      {/* Local Workspace Backup & Restore */}
+      <section className="rounded-2xl border border-white/10 bg-[#0D1221] p-6 lg:col-span-12">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex items-center gap-2">
+              <Database className="h-4 w-4 text-cyan-400" />
+              <h2 className="font-display text-lg font-semibold text-slate-100">
+                Local Workspace Backup &amp; Restore
+              </h2>
+            </div>
+            <p className="mt-1 text-xs text-slate-400">
+              Contacts, scheduled sessions, call logs, transcripts, and AI notes live in your browser. Export a portable JSON snapshot anytime.
+            </p>
+            <p className="mt-2 font-mono text-xs text-slate-300 tabular-nums">
+              {contacts.length} contacts · {scheduledMeetings.length} scheduled · {history.length} calls · {Object.keys(savedRecords).length} saved records
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <input
+              ref={backupFileInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={(e) => void handleImportBackupFile(e)}
+              className="hidden"
+              aria-label="Import workspace backup JSON"
+            />
+            <button
+              type="button"
+              onClick={handleExportBackup}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-indigo-400/40 bg-indigo-600/20 px-4 py-2 text-xs font-medium text-indigo-100 hover:bg-indigo-600/30 transition-colors whitespace-nowrap"
+            >
+              <Download className="h-4 w-4" />
+              <span>Export Backup (.json)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => backupFileInputRef.current?.click()}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/10 bg-[#12182B] px-4 py-2 text-xs font-medium text-slate-200 hover:bg-[#19213A] transition-colors whitespace-nowrap"
+            >
+              <Upload className="h-4 w-4" />
+              <span>Import Backup</span>
+            </button>
+          </div>
+        </div>
+
+        {backupError && (
+          <p role="alert" className="mt-3 text-xs text-rose-300">
+            {backupError}
+          </p>
+        )}
       </section>
     </div>
   );

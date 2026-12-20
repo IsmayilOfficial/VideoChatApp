@@ -29,6 +29,7 @@ export function createApp(): {
   const server = http.createServer(app);
 
   const io = new Server(server, {
+    maxHttpBufferSize: 1_500_000,
     allowRequest: (req, callback) => {
       const origin = req.headers.origin;
       const rawHost = (req.headers['x-forwarded-host'] as string) || req.headers.host;

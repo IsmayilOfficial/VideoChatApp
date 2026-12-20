@@ -1,6 +1,12 @@
 import {
+  DEFAULT_ROOM_THEME,
+  MAX_PERSISTED_DATA_URL_LENGTH,
+  normalizeRoomThemeConfig,
+} from '../constants/roomThemes';
+import {
   CallHistoryEntry,
   ContactEntry,
+  NexoraWorkspaceBackup,
   SavedMeetingRecord,
   ScheduledMeeting,
   UserPreferences,
@@ -20,6 +26,8 @@ const defaultPreferences: UserPreferences = {
   noiseSuppression: true,
   noiseSuppressionMode: 'balanced',
   echoCancellation: true,
+  soundCuesEnabled: true,
+  roomTheme: DEFAULT_ROOM_THEME,
   onboardingDismissed: false,
 };
 
@@ -32,6 +40,7 @@ export function loadPreferences(): UserPreferences {
       ...defaultPreferences,
       ...parsed,
       displayName: parsed.displayName?.trim() || defaultPreferences.displayName,
+      roomTheme: normalizeRoomThemeConfig(parsed.roomTheme),
     };
   } catch {
     return { ...defaultPreferences };
@@ -40,7 +49,26 @@ export function loadPreferences(): UserPreferences {
 
 export function savePreferences(prefs: UserPreferences): void {
   try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    const normalizedTheme = normalizeRoomThemeConfig(prefs.roomTheme);
+    const persistableTheme =
+      normalizedTheme.customWallpaperUrl &&
+      (normalizedTheme.customWallpaperUrl.startsWith('blob:') ||
+        normalizedTheme.customWallpaperUrl.length > MAX_PERSISTED_DATA_URL_LENGTH)
+        ? {
+            ...normalizedTheme,
+            wallpaperId:
+              normalizedTheme.wallpaperId === 'custom' ? 'none' : normalizedTheme.wallpaperId,
+            customWallpaperUrl: null,
+            customWallpaperName: null,
+          }
+        : normalizedTheme;
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({
+        ...prefs,
+        roomTheme: persistableTheme,
+      })
+    );
   } catch {
     // Ignore storage quota errors
   }
@@ -282,4 +310,219 @@ export function deleteScheduledMeeting(id: string): ScheduledMeeting[] {
   const existing = loadScheduledMeetings();
   return persistScheduledMeetings(existing.filter((item) => item.id !== id));
 }
+
+export function buildWorkspaceBackup(): NexoraWorkspaceBackup {
+  return {
+    app: 'NEXORA',
+    version: 1,
+    exportedAt: Date.now(),
+    data: {
+      preferences: loadPreferences(),
+      contacts: loadContacts(),
+      scheduledMeetings: loadScheduledMeetings(),
+      history: loadCallHistory(),
+      savedRecords: loadSavedMeetingRecords(),
+    },
+  };
+}
+
+export type BackupImportResult =
+  | {
+      ok: true;
+      summary: {
+        contacts: number;
+        scheduledMeetings: number;
+        history: number;
+        records: number;
+      };
+    }
+  | { ok: false; error: string };
+
+export function importWorkspaceBackup(raw: unknown): BackupImportResult {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'Backup file must contain a JSON object.' };
+  }
+
+  const candidate = raw as Partial<NexoraWorkspaceBackup>;
+  if (candidate.app !== 'NEXORA' || candidate.version !== 1 || !candidate.data) {
+    return { ok: false, error: 'Unsupported or unrecognized NEXORA backup format.' };
+  }
+
+  const { data } = candidate;
+  if (typeof data !== 'object' || Array.isArray(data)) {
+    return { ok: false, error: 'Invalid backup data section.' };
+  }
+
+  let contactsCount = 0;
+  let scheduledCount = 0;
+  let historyCount = 0;
+  let recordsCount = 0;
+
+  if (data.preferences && typeof data.preferences === 'object') {
+    const current = loadPreferences();
+    const incomingPrefs = data.preferences;
+    const validNoiseMode =
+      incomingPrefs.noiseSuppressionMode === 'off' ||
+      incomingPrefs.noiseSuppressionMode === 'light' ||
+      incomingPrefs.noiseSuppressionMode === 'balanced' ||
+      incomingPrefs.noiseSuppressionMode === 'aggressive'
+        ? incomingPrefs.noiseSuppressionMode
+        : current.noiseSuppressionMode;
+
+    savePreferences({
+      ...current,
+      displayName:
+        typeof incomingPrefs.displayName === 'string' && incomingPrefs.displayName.trim()
+          ? incomingPrefs.displayName.trim().slice(0, 48)
+          : current.displayName,
+      noiseSuppression:
+        typeof incomingPrefs.noiseSuppression === 'boolean'
+          ? incomingPrefs.noiseSuppression
+          : current.noiseSuppression,
+      noiseSuppressionMode: validNoiseMode,
+      echoCancellation:
+        typeof incomingPrefs.echoCancellation === 'boolean'
+          ? incomingPrefs.echoCancellation
+          : current.echoCancellation,
+      soundCuesEnabled:
+        typeof incomingPrefs.soundCuesEnabled === 'boolean'
+          ? incomingPrefs.soundCuesEnabled
+          : current.soundCuesEnabled,
+      roomTheme: incomingPrefs.roomTheme
+        ? normalizeRoomThemeConfig(incomingPrefs.roomTheme)
+        : current.roomTheme,
+      onboardingDismissed:
+        typeof incomingPrefs.onboardingDismissed === 'boolean'
+          ? incomingPrefs.onboardingDismissed
+          : current.onboardingDismissed,
+    });
+  }
+
+  if (Array.isArray(data.contacts)) {
+    const existing = loadContacts();
+    const merged = new Map<string, ContactEntry>();
+    for (const c of existing) merged.set(c.userId, c);
+    for (const item of data.contacts) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        typeof item.userId === 'string' &&
+        /^NX-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(item.userId.trim()) &&
+        typeof item.name === 'string' &&
+        item.name.trim()
+      ) {
+        const normalizedId = item.userId.trim().toUpperCase();
+        merged.set(normalizedId, {
+          userId: normalizedId,
+          name: item.name.trim().slice(0, 48),
+          note: typeof item.note === 'string' ? item.note.trim().slice(0, 60) || undefined : undefined,
+          favorite: Boolean(item.favorite),
+          createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now(),
+          updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : Date.now(),
+        });
+        contactsCount += 1;
+      }
+    }
+    persistContacts(Array.from(merged.values()));
+  }
+
+  if (Array.isArray(data.scheduledMeetings)) {
+    const existing = loadScheduledMeetings();
+    const merged = new Map<string, ScheduledMeeting>();
+    for (const m of existing) merged.set(m.id, m);
+    for (const item of data.scheduledMeetings) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        typeof item.id === 'string' &&
+        typeof item.roomCode === 'string' &&
+        /^[a-z0-9-]{4,32}$/i.test(item.roomCode.trim()) &&
+        typeof item.title === 'string' &&
+        typeof item.scheduledFor === 'number' &&
+        Number.isFinite(item.scheduledFor)
+      ) {
+        merged.set(item.id, {
+          id: item.id.slice(0, 64),
+          roomCode: item.roomCode.trim().toLowerCase(),
+          title: item.title.trim().slice(0, 80) || 'Scheduled Meeting',
+          scheduledFor: item.scheduledFor,
+          waitingRoomEnabled: Boolean(item.waitingRoomEnabled),
+          passcode:
+            typeof item.passcode === 'string' && item.passcode.trim()
+              ? item.passcode.trim().slice(0, 32)
+              : undefined,
+          createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now(),
+        });
+        scheduledCount += 1;
+      }
+    }
+    persistScheduledMeetings(Array.from(merged.values()));
+  }
+
+  if (Array.isArray(data.history)) {
+    const existing = loadCallHistory();
+    const merged = new Map<string, CallHistoryEntry>();
+    for (const h of existing) merged.set(h.id, h);
+    for (const item of data.history) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        typeof item.id === 'string' &&
+        (item.kind === 'direct' || item.kind === 'room') &&
+        typeof item.targetId === 'string' &&
+        typeof item.title === 'string' &&
+        typeof item.startedAt === 'number'
+      ) {
+        merged.set(item.id, {
+          id: item.id,
+          kind: item.kind,
+          targetId: item.targetId,
+          title: item.title.slice(0, 120),
+          direction: item.direction || 'outgoing',
+          status: item.status || 'completed',
+          startedAt: item.startedAt,
+          durationSec: typeof item.durationSec === 'number' ? Math.max(0, item.durationSec) : 0,
+        });
+        historyCount += 1;
+      }
+    }
+    const sorted = Array.from(merged.values())
+      .sort((a, b) => b.startedAt - a.startedAt)
+      .slice(0, MAX_HISTORY_ITEMS);
+    try {
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(sorted));
+    } catch {
+      // Ignore quota errors
+    }
+  }
+
+  if (data.savedRecords && typeof data.savedRecords === 'object' && !Array.isArray(data.savedRecords)) {
+    const existing = loadSavedMeetingRecords();
+    const merged: Record<string, SavedMeetingRecord> = { ...existing };
+    for (const [key, rec] of Object.entries(data.savedRecords)) {
+      if (
+        rec &&
+        typeof rec === 'object' &&
+        typeof rec.historyId === 'string' &&
+        typeof rec.title === 'string' &&
+        Array.isArray(rec.transcriptEntries)
+      ) {
+        merged[key] = rec as SavedMeetingRecord;
+        recordsCount += 1;
+      }
+    }
+    persistSavedMeetingRecords(merged);
+  }
+
+  return {
+    ok: true,
+    summary: {
+      contacts: contactsCount,
+      scheduledMeetings: scheduledCount,
+      history: historyCount,
+      records: recordsCount,
+    },
+  };
+}
+
 

@@ -43,6 +43,36 @@ export interface SessionInfo {
 
 export type NoiseSuppressionMode = 'off' | 'light' | 'balanced' | 'aggressive';
 
+export type RoomAccentPresetId =
+  | 'midnight-indigo'
+  | 'cyan-aurora'
+  | 'emerald-studio'
+  | 'amber-ember'
+  | 'rose-quartz'
+  | 'violet-nebula'
+  | 'custom';
+
+export type RoomWallpaperId =
+  | 'none'
+  | 'midnight-lounge'
+  | 'architectural-slate'
+  | 'minimal-studio'
+  | 'botanical-glass'
+  | 'obsidian-mesh'
+  | 'aurora-horizon'
+  | 'custom';
+
+export interface RoomThemeConfig {
+  accentId: RoomAccentPresetId;
+  customStartColor: string;
+  customEndColor: string;
+  wallpaperId: RoomWallpaperId;
+  customWallpaperUrl: string | null;
+  customWallpaperName: string | null;
+  backdropDimPct: number;
+  backdropBlurPx: number;
+}
+
 export interface UserPreferences {
   userId?: string;
   displayName: string;
@@ -52,6 +82,8 @@ export interface UserPreferences {
   noiseSuppression: boolean;
   noiseSuppressionMode?: NoiseSuppressionMode;
   echoCancellation: boolean;
+  soundCuesEnabled?: boolean;
+  roomTheme?: RoomThemeConfig;
   onboardingDismissed: boolean;
 }
 
@@ -94,13 +126,40 @@ export interface WaitingGuest {
   requestedAt: number;
 }
 
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  dataBase64: string;
+}
+
 export interface ChatMessage {
   id: string;
   roomId: string;
   senderId: string;
   senderName: string;
   text: string;
+  attachment?: ChatAttachment;
   timestamp: number;
+}
+
+export interface RoomPollOption {
+  id: string;
+  text: string;
+  voterIds: string[];
+}
+
+export interface RoomPoll {
+  id: string;
+  roomId: string;
+  question: string;
+  options: RoomPollOption[];
+  allowMultiple: boolean;
+  createdBy: string;
+  createdByName: string;
+  createdAt: number;
+  closed: boolean;
 }
 
 export interface IncomingCallPayload {
@@ -225,3 +284,17 @@ export interface ScheduledMeeting {
   passcode?: string;
   createdAt: number;
 }
+
+export interface NexoraWorkspaceBackup {
+  app: 'NEXORA';
+  version: 1;
+  exportedAt: number;
+  data: {
+    preferences?: Partial<UserPreferences>;
+    contacts: ContactEntry[];
+    scheduledMeetings: ScheduledMeeting[];
+    history: CallHistoryEntry[];
+    savedRecords: Record<string, SavedMeetingRecord>;
+  };
+}
+

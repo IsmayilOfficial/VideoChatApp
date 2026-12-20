@@ -38,13 +38,40 @@ export interface WaitingGuest {
   requestedAt: number;
 }
 
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  dataBase64: string;
+}
+
 export interface ChatMessage {
   id: string;
   roomId: string;
   senderId: string;
   senderName: string;
   text: string;
+  attachment?: ChatAttachment;
   timestamp: number;
+}
+
+export interface RoomPollOption {
+  id: string;
+  text: string;
+  voterIds: string[];
+}
+
+export interface RoomPoll {
+  id: string;
+  roomId: string;
+  question: string;
+  options: RoomPollOption[];
+  allowMultiple: boolean;
+  createdBy: string;
+  createdByName: string;
+  createdAt: number;
+  closed: boolean;
 }
 
 export interface TranscriptEntry {
@@ -70,6 +97,7 @@ export interface Room {
   participants: Map<string, RoomParticipant>;
   waiting: Map<string, WaitingGuest>;
   messages: ChatMessage[];
+  polls: RoomPoll[];
   transcript: TranscriptEntry[];
 }
 

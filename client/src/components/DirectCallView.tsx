@@ -12,6 +12,7 @@ import {
   Monitor,
   MonitorOff,
   PhoneOff,
+  PictureInPicture2,
   Settings2,
   Signal,
   Square,
@@ -81,6 +82,7 @@ export const DirectCallView: React.FC = () => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const recentCaptionTimerRef = useRef<number | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isMiniView, setIsMiniView] = useState(false);
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [effectsOpen, setEffectsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -165,6 +167,7 @@ export const DirectCallView: React.FC = () => {
       setNotesError(null);
       setSideOpen(false);
       setCaptionsVisible(false);
+      setIsMiniView(false);
       transcription.setEnabled(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -446,6 +449,73 @@ export const DirectCallView: React.FC = () => {
           ? 'text-rose-400'
           : 'text-slate-400';
 
+  if (isMiniView) {
+    return (
+      <div
+        role="region"
+        aria-label="Floating call mini view"
+        className="fixed right-4 bottom-4 z-40 w-80 overflow-hidden rounded-2xl border border-indigo-400/35 bg-[#0B0F1A]/95 text-slate-100 shadow-2xl backdrop-blur-md"
+      >
+        <div className="p-2 pb-0">
+          <VideoTile
+            stream={directRemoteStream}
+            name={activeDirectPeer?.peerName || 'Remote Participant'}
+            audioEnabled={true}
+            videoEnabled={Boolean(directRemoteStream?.getVideoTracks().length)}
+            audioOutputId={directMedia.selectedAudioOutput}
+            compact
+            className="aspect-video w-full"
+          />
+        </div>
+        <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+          <div className="min-w-0">
+            <p className="truncate text-xs font-semibold text-slate-100">
+              {activeDirectPeer?.peerName || 'Direct Call'}
+            </p>
+            <p className="font-mono text-[11px] text-cyan-300 tabular-nums">
+              {formatDuration(directCallDurationSec)}
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={directMedia.toggleAudio}
+              aria-label={directMedia.mediaState.audioEnabled ? 'Mute microphone' : 'Unmute microphone'}
+              className={`rounded-lg border p-2 transition-colors ${
+                directMedia.mediaState.audioEnabled
+                  ? 'border-white/10 bg-[#141A2E] text-slate-100 hover:bg-[#1B233D]'
+                  : 'border-rose-500/40 bg-rose-500/20 text-rose-200'
+              }`}
+            >
+              {directMedia.mediaState.audioEnabled ? (
+                <Mic className="h-3.5 w-3.5" />
+              ) : (
+                <MicOff className="h-3.5 w-3.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsMiniView(false)}
+              aria-label="Expand call view"
+              title="Expand to full call"
+              className="rounded-lg border border-white/10 bg-[#141A2E] p-2 text-slate-200 hover:bg-[#1B233D] transition-colors"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleEndCallClick}
+              aria-label="End call"
+              className="rounded-lg bg-rose-600 p-2 text-white hover:bg-rose-500 transition-colors"
+            >
+              <PhoneOff className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       ref={containerRef}
@@ -478,6 +548,15 @@ export const DirectCallView: React.FC = () => {
           <span className="font-mono text-slate-200 tabular-nums">
             {formatDuration(directCallDurationSec)}
           </span>
+          <button
+            type="button"
+            onClick={() => setIsMiniView(true)}
+            aria-label="Minimize to mini view"
+            title="Mini View (Picture-in-Picture)"
+            className="rounded-lg p-2 text-slate-300 hover:bg-white/5 hover:text-white transition-colors"
+          >
+            <PictureInPicture2 className="h-4 w-4" />
+          </button>
           <button
             type="button"
             onClick={() => setShortcutsOpen(true)}
