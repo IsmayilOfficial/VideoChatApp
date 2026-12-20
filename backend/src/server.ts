@@ -20,6 +20,7 @@ async function startServer() {
       configFile: path.join(clientRoot, 'vite.config.ts'),
       server: {
         middlewareMode: true,
+        allowedHosts: true,
         hmr: false,
       },
       appType: 'spa',

@@ -273,7 +273,26 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           socketRef.current = null;
         }
 
-        const socketUrl = import.meta.env.VITE_SOCKET_URL || undefined;
+        const resolveSocketUrl = (): string | undefined => {
+          const configured = import.meta.env.VITE_SOCKET_URL?.trim();
+          if (!configured) return undefined;
+          try {
+            const parsed = new URL(configured);
+            const isLocalTarget =
+              parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+            if (isLocalTarget && parsed.host !== window.location.host) {
+              return undefined;
+            }
+            if (window.location.protocol === 'https:' && parsed.protocol === 'http:') {
+              return undefined;
+            }
+            return configured;
+          } catch {
+            return undefined;
+          }
+        };
+
+        const socketUrl = resolveSocketUrl();
         const socket = io(socketUrl, {
           auth: { token: session.token },
           transports: ['websocket', 'polling'],

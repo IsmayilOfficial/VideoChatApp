@@ -17,13 +17,12 @@ declare global {
 export function isOriginAllowed(origin: string | undefined, requestHost?: string): boolean {
   if (!origin) return true;
 
-  if (config.corsOrigins.length > 0) {
-    return config.corsOrigins.includes(origin);
-  }
-
   try {
     const parsed = new URL(origin);
     if (requestHost && parsed.host === requestHost) {
+      return true;
+    }
+    if (config.corsOrigins.length > 0 && config.corsOrigins.includes(origin)) {
       return true;
     }
     if (
@@ -43,12 +42,14 @@ export const securityHeaders = helmet({
   contentSecurityPolicy: false,
   frameguard: false,
   crossOriginEmbedderPolicy: false,
+  crossOriginOpenerPolicy: false,
   crossOriginResourcePolicy: { policy: 'cross-origin' },
 });
 
 export function createCorsMiddleware() {
   return (req: Request, res: Response, next: NextFunction) => {
-    const hostHeader = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+    const rawHost = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+    const hostHeader = rawHost?.split(',')[0]?.trim();
     const middleware = cors({
       origin: (origin, callback) => {
         if (isOriginAllowed(origin, hostHeader)) {

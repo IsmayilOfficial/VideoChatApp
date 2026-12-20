@@ -29,15 +29,15 @@ export function createApp(): {
   const server = http.createServer(app);
 
   const io = new Server(server, {
-    cors: {
-      origin: (origin, callback) => {
-        if (isOriginAllowed(origin)) {
-          callback(null, true);
-        } else {
-          callback(new Error('Origin not allowed by Socket.IO CORS policy'));
-        }
-      },
-      methods: ['GET', 'POST'],
+    allowRequest: (req, callback) => {
+      const origin = req.headers.origin;
+      const rawHost = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+      const host = rawHost?.split(',')[0]?.trim();
+      if (isOriginAllowed(origin, host)) {
+        callback(null, true);
+      } else {
+        callback('Origin not allowed by Socket.IO CORS policy', false);
+      }
     },
     pingTimeout: 20_000,
     pingInterval: 10_000,
