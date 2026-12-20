@@ -12,6 +12,7 @@ import {
   Keyboard,
   Layers,
   LayoutGrid,
+  ListOrdered,
   Lock,
   Maximize2,
   Megaphone,
@@ -50,7 +51,9 @@ import {
 } from '../components/KeyboardShortcutsModal';
 import { ActiveCaptionLine, LiveCaptionsBar } from '../components/LiveCaptionsBar';
 import { MeetingNotesPanel } from '../components/MeetingNotesPanel';
+import { MeetingAgendaSidebar } from '../components/MeetingAgendaSidebar';
 import { NexoraLogo } from '../components/NexoraLogo';
+import { PasskeySecurityBadge } from '../components/PasskeySecurityBadge';
 import {
   REACTION_CHOICES,
   ReactionsOverlay,
@@ -132,7 +135,7 @@ const MEETING_SHORTCUTS: ShortcutEntry[] = [
 ];
 
 type RoomStage = 'loading' | 'error' | 'prejoin' | 'waiting' | 'active';
-type SideTab = 'chat' | 'participants' | 'polls' | 'transcript' | 'notes';
+type SideTab = 'chat' | 'participants' | 'polls' | 'transcript' | 'notes' | 'agenda';
 
 export const MeetingRoomPage: React.FC = () => {
   const { roomId = '' } = useParams<{ roomId: string }>();
@@ -216,6 +219,7 @@ export const MeetingRoomPage: React.FC = () => {
   const [effectsOpen, setEffectsOpen] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
   const [avatarOpen, setAvatarOpen] = useState(false);
+  const [agendaOpen, setAgendaOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [reactionsOpen, setReactionsOpen] = useState(false);
   const [reactions, setReactions] = useState<FloatingReaction[]>([]);
@@ -2320,6 +2324,22 @@ export const MeetingRoomPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <PasskeySecurityBadge compact />
+          <button
+            type="button"
+            onClick={() => setAgendaOpen((open) => !open)}
+            aria-label="Toggle meeting agenda and countdown"
+            title="Meeting Agenda & Timer"
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              agendaOpen
+                ? 'border-indigo-400/50 bg-indigo-500/20 text-indigo-200'
+                : 'border-white/10 bg-[#12182B] text-slate-200 hover:bg-[#19213A]'
+            }`}
+          >
+            <ListOrdered className="h-3.5 w-3.5 text-indigo-400" />
+            <span className="hidden lg:inline">Agenda</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setBreakoutsModalOpen(true)}
@@ -3238,6 +3258,11 @@ export const MeetingRoomPage: React.FC = () => {
         onClose={() => setShortcutsOpen(false)}
         shortcuts={MEETING_SHORTCUTS}
       />
+      <MeetingAgendaSidebar
+                open={agendaOpen}
+                meetingTitle={roomSummary?.title || normalizedRoomId}
+                onClose={() => setAgendaOpen(false)}
+              />
       <RoomThemePanel
         open={themeOpen}
         theme={roomTheme}

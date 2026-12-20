@@ -13,6 +13,7 @@ import { useNexora } from '../context/NexoraContext';
 import { createMeetingRoom } from '../services/api';
 import { CreateRoomModal } from './CreateRoomModal';
 import { NexoraLogo } from './NexoraLogo';
+import { PasskeySecurityBadge } from './PasskeySecurityBadge';
 import { UserAvatar } from './UserAvatar';
 
 const navItems = [
@@ -154,25 +155,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
           <div className="flex items-center gap-4 shrink-0">
             <div className="hidden sm:flex items-center gap-2 text-xs text-slate-400">
-              <span
-                aria-hidden="true"
-                className={`h-2 w-2 rounded-full ${
-                  socketStatus === 'connected'
-                    ? 'bg-emerald-400'
-                    : socketStatus === 'reconnecting' || socketStatus === 'connecting'
-                      ? 'bg-amber-400'
-                      : 'bg-rose-400'
-                }`}
-              />
-              <span>
-                {socketStatus === 'connected'
-                  ? 'Signaling Online'
-                  : socketStatus === 'reconnecting'
-                    ? 'Reconnecting'
-                    : socketStatus === 'connecting'
-                      ? 'Connecting'
-                      : 'Disconnected'}
-              </span>
+              <PasskeySecurityBadge compact />
             </div>
 
             <button

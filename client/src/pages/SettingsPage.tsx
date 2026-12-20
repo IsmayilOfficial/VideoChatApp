@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { AudioLevelIndicator } from '../components/AudioLevelIndicator';
 import { AvatarEditorContent } from '../components/AvatarEditorContent';
+import { PasskeySecurityBadge } from '../components/PasskeySecurityBadge';
 import { VideoTile } from '../components/VideoTile';
 import {
   normalizeParticipantStatus,
@@ -300,12 +301,15 @@ export const SettingsPage: React.FC = () => {
           </button>
         </form>
 
-        <div className="border-t border-white/10 pt-5">
-          <div className="flex items-center gap-2 text-sm font-medium text-slate-200">
-            <Shield className="h-4 w-4 text-indigo-400" />
-            <span>Signaling & WebRTC Transport</span>
+        <div className="border-t border-white/10 pt-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-sm font-medium text-slate-200">
+              <Shield className="h-4 w-4 text-indigo-400" />
+              <span>Biometric Passkey &amp; E2EE Security</span>
+            </div>
+            <PasskeySecurityBadge />
           </div>
-          <dl className="mt-3 space-y-2 text-xs">
+          <dl className="space-y-2 text-xs">
             <div className="flex items-center justify-between">
               <dt className="text-slate-400">Signaling Status</dt>
               <dd className="font-mono text-slate-200 capitalize">{socketStatus}</dd>

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { ArrowRight, Lock, Phone, Plus, ShieldCheck, Video } from 'lucide-react';
+import { ArrowRight, Calendar, Lock, Phone, Plus, ShieldCheck, Video } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { CalendarSyncModal } from '../components/CalendarSyncModal';
 import { ContactsCard } from '../components/ContactsCard';
 import { ScheduledMeetingsCard } from '../components/ScheduledMeetingsCard';
 import { useNexora } from '../context/NexoraContext';
@@ -33,6 +34,7 @@ export const MeetingsPage: React.FC = () => {
   const [joinInput, setJoinInput] = useState('');
   const [checkingRoom, setCheckingRoom] = useState(false);
   const [peerId, setPeerId] = useState('');
+  const [calendarModalOpen, setCalendarModalOpen] = useState(false);
 
   const handleCreateRoom = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -85,6 +87,25 @@ export const MeetingsPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      <div className="flex items-center justify-between gap-4">
+        <div>
+          <h1 className="font-display text-xl font-semibold text-slate-100">
+            Meetings &amp; Cloud Scheduling
+          </h1>
+          <p className="text-xs text-slate-400">
+            Host meetings, join rooms, dial peers, or sync external cloud calendars.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setCalendarModalOpen(true)}
+          className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-indigo-400/40 bg-indigo-600/20 px-4 py-2 text-xs font-medium text-indigo-100 hover:bg-indigo-600/30 transition-colors whitespace-nowrap shrink-0"
+        >
+          <Calendar className="h-4 w-4" />
+          <span>Sync Cloud Calendar</span>
+        </button>
+      </div>
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* Create Room */}
       <section className="rounded-2xl border border-white/10 bg-[#0D1221] p-6">
@@ -263,6 +284,11 @@ export const MeetingsPage: React.FC = () => {
           onDelete={removeScheduledMeeting}
         />
       </div>
+
+      <CalendarSyncModal
+        open={calendarModalOpen}
+        onClose={() => setCalendarModalOpen(false)}
+      />
     </div>
   );
 };
