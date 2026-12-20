@@ -6,17 +6,20 @@ import {
   BackupImportResult,
   clearCallHistory,
   deleteContact,
+  deleteSavedWhiteboard,
   deleteScheduledMeeting,
   importWorkspaceBackup,
   loadCallHistory,
   loadContacts,
   loadPreferences,
   loadSavedMeetingRecords,
+  loadSavedWhiteboards,
   loadScheduledMeetings,
   saveContact as persistContact,
   saveMeetingRecord,
   savePreferences,
   saveScheduledMeeting,
+  saveWhiteboardSnapshot as persistWhiteboardSnapshot,
   toggleActionItemInRecord,
   toggleContactFavorite,
 } from '../services/storage';
@@ -32,10 +35,12 @@ import {
   PresenceStatus,
   RoomSummary,
   SavedMeetingRecord,
+  SavedWhiteboardSnapshot,
   ScheduledMeeting,
   SocketConnectionStatus,
   ToastItem,
   UserPreferences,
+  WhiteboardElement,
 } from '../types/nexora';
 import { PeerEngine } from '../webrtc/PeerEngine';
 import { useMediaDevices } from '../hooks/useMediaDevices';
@@ -78,6 +83,14 @@ interface NexoraContextValue {
   }) => ScheduledMeeting;
   removeScheduledMeeting: (id: string) => void;
   launchScheduledMeeting: (meeting: ScheduledMeeting) => Promise<RoomSummary | null>;
+  savedWhiteboards: SavedWhiteboardSnapshot[];
+  saveWhiteboardSnapshot: (input: {
+    id?: string;
+    roomId: string;
+    title: string;
+    elements: WhiteboardElement[];
+  }) => SavedWhiteboardSnapshot[];
+  removeSavedWhiteboard: (id: string) => void;
   restoreWorkspaceBackup: (raw: unknown) => BackupImportResult;
   toasts: ToastItem[];
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
@@ -124,6 +137,9 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [presenceMap, setPresenceMap] = useState<Record<string, PresenceInfo>>({});
   const [scheduledMeetings, setScheduledMeetings] = useState<ScheduledMeeting[]>(() =>
     loadScheduledMeetings()
+  );
+  const [savedWhiteboards, setSavedWhiteboards] = useState<SavedWhiteboardSnapshot[]>(() =>
+    loadSavedWhiteboards()
   );
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -328,6 +344,19 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [pushToast, sessionToken]
   );
 
+  const handleSaveWhiteboardSnapshot = useCallback(
+    (input: { id?: string; roomId: string; title: string; elements: WhiteboardElement[] }) => {
+      const updated = persistWhiteboardSnapshot(input);
+      setSavedWhiteboards(updated);
+      return updated;
+    },
+    []
+  );
+
+  const handleRemoveSavedWhiteboard = useCallback((id: string) => {
+    setSavedWhiteboards(deleteSavedWhiteboard(id));
+  }, []);
+
   const restoreWorkspaceBackup = useCallback((raw: unknown): BackupImportResult => {
     const res = importWorkspaceBackup(raw);
     if (res.ok) {
@@ -336,6 +365,7 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setScheduledMeetings(loadScheduledMeetings());
       setHistory(loadCallHistory());
       setSavedRecords(loadSavedMeetingRecords());
+      setSavedWhiteboards(loadSavedWhiteboards());
     }
     return res;
   }, []);
@@ -998,6 +1028,9 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         createScheduledMeeting: handleCreateScheduledMeeting,
         removeScheduledMeeting: handleRemoveScheduledMeeting,
         launchScheduledMeeting,
+        savedWhiteboards,
+        saveWhiteboardSnapshot: handleSaveWhiteboardSnapshot,
+        removeSavedWhiteboard: handleRemoveSavedWhiteboard,
         restoreWorkspaceBackup,
         toasts,
         pushToast,

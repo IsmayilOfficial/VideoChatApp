@@ -22,6 +22,7 @@ import {
   MonitorOff,
   Palette,
   PanelLeft,
+  PenTool,
   PhoneOff,
   PictureInPicture2,
   Settings2,
@@ -53,8 +54,9 @@ import { RoomChatPanel } from '../components/RoomChatPanel';
 import { RoomParticipantsPanel } from '../components/RoomParticipantsPanel';
 import { RoomPollsPanel } from '../components/RoomPollsPanel';
 import { RoomThemePanel } from '../components/RoomThemePanel';
-import { InterimCaptionItem, TranscriptPanel } from '../components/TranscriptPanel';
+import { TranscriptPanel, InterimCaptionItem } from '../components/TranscriptPanel';
 import { VideoTile } from '../components/VideoTile';
+import { WhiteboardStage } from '../components/WhiteboardStage';
 import {
   DEFAULT_ROOM_THEME,
   normalizeRoomThemeConfig,
@@ -89,6 +91,9 @@ import {
   RoomThemeConfig,
   TranscriptEntry,
   WaitingGuest,
+  WhiteboardElement,
+  WhiteboardElementInput,
+  WhiteboardElementPatch,
 } from '../types/nexora';
 import { copyTextToClipboard, formatDuration } from '../utils/formatters';
 import { playSoundCue } from '../utils/soundCues';
@@ -103,6 +108,7 @@ const MEETING_SHORTCUTS: ShortcutEntry[] = [
   { keys: 'P', label: 'Toggle participants panel' },
   { keys: 'L', label: 'Switch gallery / spotlight layout' },
   { keys: 'G', label: 'Open room theme customizer' },
+  { keys: 'B', label: 'Toggle collaborative whiteboard' },
   { keys: 'T', label: 'Toggle live transcript panel' },
   { keys: 'N', label: 'Toggle AI meeting notes panel' },
   { keys: 'R', label: 'Start / stop recording download' },
@@ -129,6 +135,7 @@ export const MeetingRoomPage: React.FC = () => {
     pushToast,
     recordHistory,
     saveRecord,
+    saveWhiteboardSnapshot,
   } = useNexora();
 
   const media = useMediaDevices({
@@ -173,6 +180,9 @@ export const MeetingRoomPage: React.FC = () => {
   const [waiting, setWaiting] = useState<WaitingGuest[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [polls, setPolls] = useState<RoomPoll[]>([]);
+  const [whiteboardElements, setWhiteboardElements] = useState<WhiteboardElement[]>([]);
+  const [whiteboardOpen, setWhiteboardOpen] = useState(false);
+  const [unreadBoardUpdates, setUnreadBoardUpdates] = useState(false);
   const [transcriptEntries, setTranscriptEntries] = useState<TranscriptEntry[]>([]);
   const [remoteInterims, setRemoteInterims] = useState<
     Record<string, InterimCaptionItem & { expiresAt: number }>
@@ -205,6 +215,7 @@ export const MeetingRoomPage: React.FC = () => {
   const stageRef = useRef<RoomStage>('loading');
   const sidePanelOpenRef = useRef(false);
   const activeTabRef = useRef<SideTab>('chat');
+  const whiteboardOpenRef = useRef(false);
   const soundCuesEnabledRef = useRef(preferences.soundCuesEnabled !== false);
   const joinedAtRef = useRef<number>(0);
   const peerEnginesRef = useRef<Map<string, PeerEngine>>(new Map());
@@ -217,6 +228,7 @@ export const MeetingRoomPage: React.FC = () => {
   stageRef.current = stage;
   sidePanelOpenRef.current = sidePanelOpen;
   activeTabRef.current = activeTab;
+  whiteboardOpenRef.current = whiteboardOpen;
   soundCuesEnabledRef.current = preferences.soundCuesEnabled !== false;
   effectiveStreamRef.current = background.effectiveStream;
   effectiveAudioStreamRef.current = noiseSuppression.effectiveStream;
@@ -454,6 +466,7 @@ export const MeetingRoomPage: React.FC = () => {
       messages: ChatMessage[];
       transcript?: TranscriptEntry[];
       polls?: RoomPoll[];
+      whiteboard?: WhiteboardElement[];
     }) => {
       if (payload.roomId !== normalizedRoomId) return;
       joinedAtRef.current = Date.now();
@@ -462,6 +475,7 @@ export const MeetingRoomPage: React.FC = () => {
       setParticipants(payload.participants);
       setMessages(payload.messages);
       setPolls(payload.polls || []);
+      setWhiteboardElements(payload.whiteboard || []);
       setTranscriptEntries(payload.transcript || []);
       setStage('active');
       playSoundCue('connected', soundCuesEnabledRef.current);
@@ -780,6 +794,45 @@ export const MeetingRoomPage: React.FC = () => {
       setPolls((prev) => prev.map((p) => (p.id === poll.id ? poll : p)));
     };
 
+    const handleWhiteboardAdded = (element: WhiteboardElement) => {
+      setWhiteboardElements((prev) => {
+        if (prev.some((el) => el.id === element.id)) {
+          return prev.map((el) => (el.id === element.id ? element : el));
+        }
+        return [...prev, element];
+      });
+      if (element.authorId !== userId && !whiteboardOpenRef.current) {
+        setUnreadBoardUpdates(true);
+      }
+    };
+
+    const handleWhiteboardUpdated = (element: WhiteboardElement) => {
+      setWhiteboardElements((prev) =>
+        prev.map((el) => (el.id === element.id ? element : el))
+      );
+    };
+
+    const handleWhiteboardDeleted = (payload: { roomId: string; elementId: string }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      setWhiteboardElements((prev) => prev.filter((el) => el.id !== payload.elementId));
+    };
+
+    const handleWhiteboardCleared = (payload: {
+      roomId: string;
+      clearedBy: string;
+      clearedByName: string;
+    }) => {
+      if (payload.roomId !== normalizedRoomId) return;
+      setWhiteboardElements([]);
+      if (payload.clearedBy !== userId) {
+        pushToast({
+          type: 'info',
+          title: 'Whiteboard Cleared',
+          message: `${payload.clearedByName} cleared the shared board.`,
+        });
+      }
+    };
+
     socket.on('room:admitted', handleAdmitted);
     socket.on('room:denied', handleDenied);
     socket.on('room:participant-joined', handleParticipantJoined);
@@ -792,6 +845,10 @@ export const MeetingRoomPage: React.FC = () => {
     socket.on('room:poll-created', handlePollCreated);
     socket.on('room:poll-updated', handlePollUpdated);
     socket.on('room:poll-closed', handlePollClosed);
+    socket.on('room:whiteboard-added', handleWhiteboardAdded);
+    socket.on('room:whiteboard-updated', handleWhiteboardUpdated);
+    socket.on('room:whiteboard-deleted', handleWhiteboardDeleted);
+    socket.on('room:whiteboard-cleared', handleWhiteboardCleared);
     socket.on('room:waiting-updated', handleWaitingUpdated);
     socket.on('room:host-changed', handleHostChanged);
     socket.on('room:lock-changed', handleLockChanged);
@@ -816,6 +873,10 @@ export const MeetingRoomPage: React.FC = () => {
       socket.off('room:poll-created', handlePollCreated);
       socket.off('room:poll-updated', handlePollUpdated);
       socket.off('room:poll-closed', handlePollClosed);
+      socket.off('room:whiteboard-added', handleWhiteboardAdded);
+      socket.off('room:whiteboard-updated', handleWhiteboardUpdated);
+      socket.off('room:whiteboard-deleted', handleWhiteboardDeleted);
+      socket.off('room:whiteboard-cleared', handleWhiteboardCleared);
       socket.off('room:waiting-updated', handleWaitingUpdated);
       socket.off('room:host-changed', handleHostChanged);
       socket.off('room:lock-changed', handleLockChanged);
@@ -875,6 +936,7 @@ export const MeetingRoomPage: React.FC = () => {
           messages?: ChatMessage[];
           transcript?: TranscriptEntry[];
           polls?: RoomPoll[];
+          whiteboard?: WhiteboardElement[];
         }) => {
           setJoining(false);
           if (!res?.ok) {
@@ -898,6 +960,7 @@ export const MeetingRoomPage: React.FC = () => {
           setWaiting(res.waiting || []);
           setMessages(res.messages || []);
           setPolls(res.polls || []);
+          setWhiteboardElements(res.whiteboard || []);
           setTranscriptEntries(res.transcript || []);
           setStage('active');
           playSoundCue('connected', soundCuesEnabledRef.current);
@@ -1187,6 +1250,96 @@ export const MeetingRoomPage: React.FC = () => {
     );
   };
 
+  const handleToggleWhiteboard = () => {
+    setWhiteboardOpen((open) => !open);
+    setUnreadBoardUpdates(false);
+  };
+
+  const handleAddWhiteboardElement = (input: WhiteboardElementInput) => {
+    const now = Date.now();
+    const optimistic: WhiteboardElement = {
+      ...input,
+      authorId: userId,
+      authorName: preferences.displayName,
+      createdAt: now,
+      updatedAt: now,
+    } as WhiteboardElement;
+
+    setWhiteboardElements((prev) =>
+      prev.some((el) => el.id === input.id) ? prev : [...prev, optimistic]
+    );
+
+    socket?.emit(
+      'room:whiteboard-add',
+      { roomId: normalizedRoomId, element: input },
+      (res?: { ok?: boolean; error?: string }) => {
+        if (res && res.ok === false) {
+          setWhiteboardElements((prev) => prev.filter((el) => el.id !== input.id));
+          pushToast({
+            type: 'error',
+            title: 'Whiteboard Error',
+            message: res.error || 'Could not add element.',
+          });
+        }
+      }
+    );
+  };
+
+  const handleUpdateWhiteboardElement = (elementId: string, patch: WhiteboardElementPatch) => {
+    setWhiteboardElements((prev) =>
+      prev.map((el) => {
+        if (el.id !== elementId) return el;
+        if (el.kind === 'pen') {
+          return { ...el, ...(patch.color ? { color: patch.color } : {}), updatedAt: Date.now() };
+        }
+        return {
+          ...el,
+          ...(patch.x !== undefined ? { x: patch.x } : {}),
+          ...(patch.y !== undefined ? { y: patch.y } : {}),
+          ...(patch.width !== undefined ? { width: patch.width } : {}),
+          ...(patch.height !== undefined ? { height: patch.height } : {}),
+          ...(patch.color !== undefined ? { color: patch.color } : {}),
+          ...(el.kind === 'sticky' && patch.text !== undefined ? { text: patch.text } : {}),
+          updatedAt: Date.now(),
+        };
+      })
+    );
+
+    socket?.emit('room:whiteboard-update', {
+      roomId: normalizedRoomId,
+      elementId,
+      patch,
+    });
+  };
+
+  const handleDeleteWhiteboardElement = (elementId: string) => {
+    setWhiteboardElements((prev) => prev.filter((el) => el.id !== elementId));
+    socket?.emit('room:whiteboard-delete', {
+      roomId: normalizedRoomId,
+      elementId,
+    });
+  };
+
+  const handleClearWhiteboard = () => {
+    setWhiteboardElements([]);
+    socket?.emit('room:whiteboard-clear', {
+      roomId: normalizedRoomId,
+    });
+  };
+
+  const handleSaveWhiteboardSnapshot = () => {
+    saveWhiteboardSnapshot({
+      roomId: normalizedRoomId,
+      title: roomSummary?.title || `Room ${normalizedRoomId}`,
+      elements: whiteboardElements,
+    });
+    pushToast({
+      type: 'success',
+      title: 'Whiteboard Saved',
+      message: 'Snapshot saved to local browser storage & JSON backup.',
+    });
+  };
+
   const handleTogglePictureInPicture = async () => {
     try {
       if (document.pictureInPictureElement) {
@@ -1458,6 +1611,7 @@ export const MeetingRoomPage: React.FC = () => {
     onToggleRecord: recorder.toggleRecording,
     onToggleLayout: handleToggleLayout,
     onToggleTheme: () => setThemeOpen((open) => !open),
+    onToggleWhiteboard: handleToggleWhiteboard,
     onToggleFullscreen: () => void toggleFullscreen(),
     onToggleHelp: () => setShortcutsOpen((open) => !open),
   });
@@ -1983,6 +2137,40 @@ export const MeetingRoomPage: React.FC = () => {
 
               const allTileIds = [userId, ...remoteParticipants.map((p) => p.userId)];
 
+              if (whiteboardOpen) {
+                return (
+                  <div className="flex h-full min-h-0 flex-col gap-3 lg:flex-row lg:gap-4">
+                    <div className="min-h-[340px] flex-1">
+                      <WhiteboardStage
+                        roomTitle={roomSummary?.title || normalizedRoomId}
+                        currentUserId={userId}
+                        currentUserName={preferences.displayName}
+                        elements={whiteboardElements}
+                        onAddElement={handleAddWhiteboardElement}
+                        onUpdateElement={handleUpdateWhiteboardElement}
+                        onDeleteElement={handleDeleteWhiteboardElement}
+                        onClearBoard={handleClearWhiteboard}
+                        onSaveSnapshot={handleSaveWhiteboardSnapshot}
+                        onClose={handleToggleWhiteboard}
+                        onNotify={(title, message, type) =>
+                          pushToast({ type: type || 'info', title, message })
+                        }
+                      />
+                    </div>
+                    <div
+                      aria-label="Participant mini video strip"
+                      className="flex shrink-0 gap-2.5 overflow-x-auto pb-1 lg:w-60 lg:flex-col lg:overflow-x-hidden lg:overflow-y-auto lg:pb-0"
+                    >
+                      {allTileIds.map((id) => (
+                        <div key={id} className="w-40 shrink-0 sm:w-48 lg:w-full">
+                          {renderTile(id, true, 'aspect-video w-full')}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              }
+
               if (layoutMode === 'spotlight' && allTileIds.length > 1) {
                 const autoScreenSharer = remoteParticipants.find(
                   (p) => p.mediaState.screenSharing
@@ -2403,6 +2591,27 @@ export const MeetingRoomPage: React.FC = () => {
             {(unreadPollsCount > 0 || polls.some((p) => !p.closed)) && (
               <span className="font-mono text-[11px] font-semibold text-cyan-300 tabular-nums">
                 ({unreadPollsCount > 0 ? unreadPollsCount : polls.filter((p) => !p.closed).length})
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleWhiteboard}
+            aria-label="Toggle collaborative whiteboard"
+            aria-pressed={whiteboardOpen}
+            title="Collaborative whiteboard (B)"
+            className={`relative inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+              whiteboardOpen
+                ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
+                : 'border-white/10 bg-[#141A2E] text-slate-100 hover:bg-[#1B233D]'
+            }`}
+          >
+            <PenTool className="h-4 w-4" />
+            <span className="hidden md:inline">Board</span>
+            {(whiteboardElements.length > 0 || unreadBoardUpdates) && (
+              <span className="font-mono text-[11px] font-semibold text-cyan-300 tabular-nums">
+                ({whiteboardElements.length || '!'})
               </span>
             )}
           </button>

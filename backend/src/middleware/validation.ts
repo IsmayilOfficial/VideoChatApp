@@ -204,3 +204,91 @@ export const generateMeetingNotesSchema = z
     { message: 'Provide at least one transcript entry or chat message to generate notes.' }
   );
 
+const whiteboardIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .regex(/^[a-zA-Z0-9_-]+$/, 'Invalid whiteboard element identifier');
+
+const whiteboardColorSchema = z
+  .string()
+  .regex(/^#[0-9a-fA-F]{6}$/, 'Color must be a 6-digit hex code');
+
+const whiteboardCoordXSchema = z.number().finite().min(-200).max(1400);
+const whiteboardCoordYSchema = z.number().finite().min(-200).max(920);
+const whiteboardDimSchema = z.number().finite().min(-1400).max(1400);
+
+export const whiteboardPointSchema = z.object({
+  x: whiteboardCoordXSchema,
+  y: whiteboardCoordYSchema,
+});
+
+export const whiteboardElementInputSchema = z.discriminatedUnion('kind', [
+  z.object({
+    id: whiteboardIdSchema,
+    kind: z.literal('pen'),
+    points: z.array(whiteboardPointSchema).min(1).max(600),
+    color: whiteboardColorSchema,
+    strokeWidth: z.number().finite().min(1).max(16),
+  }),
+  z.object({
+    id: whiteboardIdSchema,
+    kind: z.enum(['rect', 'ellipse', 'line']),
+    x: whiteboardCoordXSchema,
+    y: whiteboardCoordYSchema,
+    width: whiteboardDimSchema,
+    height: whiteboardDimSchema,
+    color: whiteboardColorSchema,
+    strokeWidth: z.number().finite().min(1).max(16),
+  }),
+  z.object({
+    id: whiteboardIdSchema,
+    kind: z.literal('sticky'),
+    x: whiteboardCoordXSchema,
+    y: whiteboardCoordYSchema,
+    width: z.number().finite().min(80).max(600),
+    height: z.number().finite().min(60).max(500),
+    text: z.string().max(280),
+    color: whiteboardColorSchema,
+  }),
+]);
+
+export const roomWhiteboardAddSchema = z.object({
+  roomId: roomIdParamSchema,
+  element: whiteboardElementInputSchema,
+});
+
+export const roomWhiteboardUpdateSchema = z.object({
+  roomId: roomIdParamSchema,
+  elementId: whiteboardIdSchema,
+  patch: z
+    .object({
+      x: whiteboardCoordXSchema.optional(),
+      y: whiteboardCoordYSchema.optional(),
+      width: whiteboardDimSchema.optional(),
+      height: whiteboardDimSchema.optional(),
+      text: z.string().max(280).optional(),
+      color: whiteboardColorSchema.optional(),
+    })
+    .refine(
+      (patch) =>
+        patch.x !== undefined ||
+        patch.y !== undefined ||
+        patch.width !== undefined ||
+        patch.height !== undefined ||
+        patch.text !== undefined ||
+        patch.color !== undefined,
+      { message: 'At least one field must be updated.' }
+    ),
+});
+
+export const roomWhiteboardDeleteSchema = z.object({
+  roomId: roomIdParamSchema,
+  elementId: whiteboardIdSchema,
+});
+
+export const roomWhiteboardClearSchema = z.object({
+  roomId: roomIdParamSchema,
+});
+

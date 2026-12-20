@@ -86,6 +86,49 @@ export interface TranscriptEntry {
   timestamp: number;
 }
 
+export interface WhiteboardPoint {
+  x: number;
+  y: number;
+}
+
+export interface WhiteboardBaseElement {
+  id: string;
+  authorId: string;
+  authorName: string;
+  color: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WhiteboardPenElement extends WhiteboardBaseElement {
+  kind: 'pen';
+  points: WhiteboardPoint[];
+  strokeWidth: number;
+}
+
+export interface WhiteboardShapeElement extends WhiteboardBaseElement {
+  kind: 'rect' | 'ellipse' | 'line';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  strokeWidth: number;
+}
+
+export interface WhiteboardStickyElement extends WhiteboardBaseElement {
+  kind: 'sticky';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  text: string;
+}
+
+export type WhiteboardElement =
+  | WhiteboardPenElement
+  | WhiteboardShapeElement
+  | WhiteboardStickyElement;
+
 export interface Room {
   id: string;
   title: string;
@@ -99,6 +142,7 @@ export interface Room {
   messages: ChatMessage[];
   polls: RoomPoll[];
   transcript: TranscriptEntry[];
+  whiteboard: WhiteboardElement[];
 }
 
 export interface RoomPublicSummary {

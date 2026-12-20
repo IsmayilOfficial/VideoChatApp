@@ -285,6 +285,98 @@ export interface ScheduledMeeting {
   createdAt: number;
 }
 
+export type WhiteboardTool = 'select' | 'pen' | 'rect' | 'ellipse' | 'line' | 'sticky';
+
+export interface WhiteboardPoint {
+  x: number;
+  y: number;
+}
+
+export interface WhiteboardBaseElement {
+  id: string;
+  authorId: string;
+  authorName: string;
+  color: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WhiteboardPenElement extends WhiteboardBaseElement {
+  kind: 'pen';
+  points: WhiteboardPoint[];
+  strokeWidth: number;
+}
+
+export interface WhiteboardShapeElement extends WhiteboardBaseElement {
+  kind: 'rect' | 'ellipse' | 'line';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  strokeWidth: number;
+}
+
+export interface WhiteboardStickyElement extends WhiteboardBaseElement {
+  kind: 'sticky';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  text: string;
+}
+
+export type WhiteboardElement =
+  | WhiteboardPenElement
+  | WhiteboardShapeElement
+  | WhiteboardStickyElement;
+
+export type WhiteboardElementInput =
+  | {
+      id: string;
+      kind: 'pen';
+      points: WhiteboardPoint[];
+      color: string;
+      strokeWidth: number;
+    }
+  | {
+      id: string;
+      kind: 'rect' | 'ellipse' | 'line';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      color: string;
+      strokeWidth: number;
+    }
+  | {
+      id: string;
+      kind: 'sticky';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      text: string;
+      color: string;
+    };
+
+export interface WhiteboardElementPatch {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  text?: string;
+  color?: string;
+}
+
+export interface SavedWhiteboardSnapshot {
+  id: string;
+  roomId: string;
+  title: string;
+  createdAt: number;
+  updatedAt: number;
+  elements: WhiteboardElement[];
+}
+
 export interface NexoraWorkspaceBackup {
   app: 'NEXORA';
   version: 1;
@@ -295,6 +387,8 @@ export interface NexoraWorkspaceBackup {
     scheduledMeetings: ScheduledMeeting[];
     history: CallHistoryEntry[];
     savedRecords: Record<string, SavedMeetingRecord>;
+    whiteboards?: SavedWhiteboardSnapshot[];
   };
 }
+
 

@@ -18,6 +18,10 @@ import {
   roomPollVoteSchema,
   roomReactionSchema,
   roomTranscriptSchema,
+  roomWhiteboardAddSchema,
+  roomWhiteboardClearSchema,
+  roomWhiteboardDeleteSchema,
+  roomWhiteboardUpdateSchema,
   webrtcIceSchema,
   webrtcSdpSchema,
 } from '../middleware/validation';
@@ -441,6 +445,7 @@ export function registerSocketHandlers(io: Server): void {
         messages: room.messages,
         polls: room.polls,
         transcript: room.transcript,
+        whiteboard: room.whiteboard,
       });
     });
 
@@ -471,6 +476,7 @@ export function registerSocketHandlers(io: Server): void {
         messages: room.messages,
         polls: room.polls,
         transcript: room.transcript,
+        whiteboard: room.whiteboard,
       });
 
       socket.to(`room:${room.id}`).emit('room:participant-joined', {
@@ -796,6 +802,107 @@ export function registerSocketHandlers(io: Server): void {
 
       io.to(`room:${parsed.data.roomId}`).emit('room:poll-closed', poll);
       ack?.({ ok: true, poll });
+    });
+
+    // Collaborative Room Whiteboard
+    socket.on('room:whiteboard-add', (payload, ack?: (res: unknown) => void) => {
+      if (!checkRateLimit(socket)) {
+        ack?.({ ok: false, error: 'Rate limit exceeded.' });
+        return;
+      }
+      const parsed = roomWhiteboardAddSchema.safeParse(payload);
+      if (!parsed.success) {
+        ack?.({ ok: false, error: 'Invalid whiteboard element.' });
+        return;
+      }
+
+      const element = roomService.addWhiteboardElement(
+        parsed.data.roomId,
+        userId,
+        parsed.data.element
+      );
+      if (!element) {
+        ack?.({ ok: false, error: 'Must be an active room participant to draw.' });
+        return;
+      }
+
+      io.to(`room:${parsed.data.roomId}`).emit('room:whiteboard-added', element);
+      ack?.({ ok: true, element });
+    });
+
+    socket.on('room:whiteboard-update', (payload, ack?: (res: unknown) => void) => {
+      if (!checkRateLimit(socket)) {
+        ack?.({ ok: false, error: 'Rate limit exceeded.' });
+        return;
+      }
+      const parsed = roomWhiteboardUpdateSchema.safeParse(payload);
+      if (!parsed.success) {
+        ack?.({ ok: false, error: 'Invalid whiteboard update.' });
+        return;
+      }
+
+      const element = roomService.updateWhiteboardElement(
+        parsed.data.roomId,
+        userId,
+        parsed.data.elementId,
+        parsed.data.patch
+      );
+      if (!element) {
+        ack?.({ ok: false, error: 'Whiteboard element unavailable.' });
+        return;
+      }
+
+      io.to(`room:${parsed.data.roomId}`).emit('room:whiteboard-updated', element);
+      ack?.({ ok: true, element });
+    });
+
+    socket.on('room:whiteboard-delete', (payload, ack?: (res: unknown) => void) => {
+      if (!checkRateLimit(socket)) {
+        ack?.({ ok: false, error: 'Rate limit exceeded.' });
+        return;
+      }
+      const parsed = roomWhiteboardDeleteSchema.safeParse(payload);
+      if (!parsed.success) {
+        ack?.({ ok: false, error: 'Invalid whiteboard delete request.' });
+        return;
+      }
+
+      const removed = roomService.deleteWhiteboardElement(
+        parsed.data.roomId,
+        userId,
+        parsed.data.elementId
+      );
+      if (!removed) {
+        ack?.({ ok: false, error: 'Whiteboard element not found.' });
+        return;
+      }
+
+      io.to(`room:${parsed.data.roomId}`).emit('room:whiteboard-deleted', {
+        roomId: parsed.data.roomId,
+        elementId: parsed.data.elementId,
+      });
+      ack?.({ ok: true, elementId: parsed.data.elementId });
+    });
+
+    socket.on('room:whiteboard-clear', (payload, ack?: (res: unknown) => void) => {
+      if (!checkRateLimit(socket)) {
+        ack?.({ ok: false, error: 'Rate limit exceeded.' });
+        return;
+      }
+      const parsed = roomWhiteboardClearSchema.safeParse(payload);
+      if (!parsed.success) {
+        ack?.({ ok: false, error: 'Invalid whiteboard clear request.' });
+        return;
+      }
+
+      const cleared = roomService.clearWhiteboard(parsed.data.roomId, userId);
+      if (!cleared) {
+        ack?.({ ok: false, error: 'Must be an active room participant to clear the board.' });
+        return;
+      }
+
+      io.to(`room:${parsed.data.roomId}`).emit('room:whiteboard-cleared', cleared);
+      ack?.({ ok: true, ...cleared });
     });
 
     // Live Speech-to-Text Transcript Relay (Rooms & 1:1 Calls)

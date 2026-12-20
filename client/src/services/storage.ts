@@ -8,8 +8,10 @@ import {
   ContactEntry,
   NexoraWorkspaceBackup,
   SavedMeetingRecord,
+  SavedWhiteboardSnapshot,
   ScheduledMeeting,
   UserPreferences,
+  WhiteboardElement,
 } from '../types/nexora';
 
 const PREFS_KEY = 'nexora.preferences.v1';
@@ -17,9 +19,11 @@ const HISTORY_KEY = 'nexora.history.v1';
 const MEETING_RECORDS_KEY = 'nexora.meeting_records.v1';
 const CONTACTS_KEY = 'nexora.contacts.v1';
 const SCHEDULED_KEY = 'nexora.scheduled.v1';
+const WHITEBOARDS_KEY = 'nexora.whiteboards.v1';
 const MAX_HISTORY_ITEMS = 40;
 const MAX_CONTACTS = 100;
 const MAX_SCHEDULED_MEETINGS = 40;
+const MAX_SAVED_WHITEBOARDS = 20;
 
 const defaultPreferences: UserPreferences = {
   displayName: 'Alex Rivera',
@@ -311,6 +315,57 @@ export function deleteScheduledMeeting(id: string): ScheduledMeeting[] {
   return persistScheduledMeetings(existing.filter((item) => item.id !== id));
 }
 
+export function loadSavedWhiteboards(): SavedWhiteboardSnapshot[] {
+  try {
+    const raw = localStorage.getItem(WHITEBOARDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SavedWhiteboardSnapshot[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistSavedWhiteboards(boards: SavedWhiteboardSnapshot[]): SavedWhiteboardSnapshot[] {
+  const sorted = [...boards]
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, MAX_SAVED_WHITEBOARDS);
+  try {
+    localStorage.setItem(WHITEBOARDS_KEY, JSON.stringify(sorted));
+  } catch {
+    // Ignore storage quota errors
+  }
+  return sorted;
+}
+
+export function saveWhiteboardSnapshot(input: {
+  id?: string;
+  roomId: string;
+  title: string;
+  elements: WhiteboardElement[];
+}): SavedWhiteboardSnapshot[] {
+  const existing = loadSavedWhiteboards();
+  const prev = input.id ? existing.find((item) => item.id === input.id) : undefined;
+  const now = Date.now();
+  const entry: SavedWhiteboardSnapshot = {
+    id: prev?.id || input.id || `wb-${now}-${Math.random().toString(36).slice(2, 6)}`,
+    roomId: input.roomId.trim().toLowerCase(),
+    title: input.title.trim().slice(0, 80) || 'Room Whiteboard',
+    createdAt: prev?.createdAt || now,
+    updatedAt: now,
+    elements: input.elements.slice(0, 250),
+  };
+  return persistSavedWhiteboards([
+    entry,
+    ...existing.filter((item) => item.id !== entry.id),
+  ]);
+}
+
+export function deleteSavedWhiteboard(id: string): SavedWhiteboardSnapshot[] {
+  const existing = loadSavedWhiteboards();
+  return persistSavedWhiteboards(existing.filter((item) => item.id !== id));
+}
+
 export function buildWorkspaceBackup(): NexoraWorkspaceBackup {
   return {
     app: 'NEXORA',
@@ -322,6 +377,7 @@ export function buildWorkspaceBackup(): NexoraWorkspaceBackup {
       scheduledMeetings: loadScheduledMeetings(),
       history: loadCallHistory(),
       savedRecords: loadSavedMeetingRecords(),
+      whiteboards: loadSavedWhiteboards(),
     },
   };
 }
@@ -334,6 +390,7 @@ export type BackupImportResult =
         scheduledMeetings: number;
         history: number;
         records: number;
+        whiteboards: number;
       };
     }
   | { ok: false; error: string };
@@ -357,6 +414,7 @@ export function importWorkspaceBackup(raw: unknown): BackupImportResult {
   let scheduledCount = 0;
   let historyCount = 0;
   let recordsCount = 0;
+  let whiteboardsCount = 0;
 
   if (data.preferences && typeof data.preferences === 'object') {
     const current = loadPreferences();
@@ -514,6 +572,33 @@ export function importWorkspaceBackup(raw: unknown): BackupImportResult {
     persistSavedMeetingRecords(merged);
   }
 
+  if (Array.isArray(data.whiteboards)) {
+    const existing = loadSavedWhiteboards();
+    const merged = new Map<string, SavedWhiteboardSnapshot>();
+    for (const b of existing) merged.set(b.id, b);
+    for (const item of data.whiteboards) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        typeof item.id === 'string' &&
+        typeof item.roomId === 'string' &&
+        typeof item.title === 'string' &&
+        Array.isArray(item.elements)
+      ) {
+        merged.set(item.id, {
+          id: item.id.slice(0, 64),
+          roomId: item.roomId.trim().toLowerCase().slice(0, 32),
+          title: item.title.trim().slice(0, 80) || 'Saved Whiteboard',
+          createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now(),
+          updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : Date.now(),
+          elements: item.elements.slice(0, 250) as WhiteboardElement[],
+        });
+        whiteboardsCount += 1;
+      }
+    }
+    persistSavedWhiteboards(Array.from(merged.values()));
+  }
+
   return {
     ok: true,
     summary: {
@@ -521,6 +606,7 @@ export function importWorkspaceBackup(raw: unknown): BackupImportResult {
       scheduledMeetings: scheduledCount,
       history: historyCount,
       records: recordsCount,
+      whiteboards: whiteboardsCount,
     },
   };
 }

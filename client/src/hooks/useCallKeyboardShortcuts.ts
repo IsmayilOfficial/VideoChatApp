@@ -9,6 +9,7 @@ export interface CallShortcutHandlers {
   onToggleParticipants?: () => void;
   onToggleLayout?: () => void;
   onToggleTheme?: () => void;
+  onToggleWhiteboard?: () => void;
   onToggleTranscript?: () => void;
   onToggleNotes?: () => void;
   onToggleRecord?: () => void;
@@ -100,6 +101,12 @@ export function useCallKeyboardShortcuts(
           if (h.onToggleTheme) {
             event.preventDefault();
             h.onToggleTheme();
+          }
+          break;
+        case 'b':
+          if (h.onToggleWhiteboard) {
+            event.preventDefault();
+            h.onToggleWhiteboard();
           }
           break;
         case 't':

@@ -6,11 +6,13 @@ import {
   loadContacts,
   loadPreferences,
   loadSavedMeetingRecords,
+  loadSavedWhiteboards,
   loadScheduledMeetings,
   saveContact,
   saveMeetingRecord,
   savePreferences,
   saveScheduledMeeting,
+  saveWhiteboardSnapshot,
 } from './storage';
 
 describe('NEXORA Workspace Backup Export & Import', () => {
@@ -57,12 +59,34 @@ describe('NEXORA Workspace Backup Export & Import', () => {
       transcriptEntries: [],
       notes: null,
     });
+    saveWhiteboardSnapshot({
+      id: 'wb-1',
+      roomId: 'sprint-review-1',
+      title: 'Sprint Diagram',
+      elements: [
+        {
+          id: 'rect_1',
+          kind: 'rect',
+          x: 40,
+          y: 50,
+          width: 180,
+          height: 110,
+          color: '#38BDF8',
+          strokeWidth: 4,
+          authorId: 'NX-TEAM-1234',
+          authorName: 'Jordan Vance',
+          createdAt: 1899999100000,
+          updatedAt: 1899999100000,
+        },
+      ],
+    });
 
     const snapshot = buildWorkspaceBackup();
     expect(snapshot.app).toBe('NEXORA');
     expect(snapshot.version).toBe(1);
     expect(snapshot.data.contacts).toHaveLength(1);
     expect(snapshot.data.scheduledMeetings).toHaveLength(1);
+    expect(snapshot.data.whiteboards).toHaveLength(1);
 
     localStorage.clear();
     const res = importWorkspaceBackup(snapshot);
@@ -71,6 +95,7 @@ describe('NEXORA Workspace Backup Export & Import', () => {
       expect(res.summary.contacts).toBe(1);
       expect(res.summary.scheduledMeetings).toBe(1);
       expect(res.summary.records).toBe(1);
+      expect(res.summary.whiteboards).toBe(1);
     }
 
     expect(loadPreferences().displayName).toBe('Jordan Vance');
@@ -82,6 +107,7 @@ describe('NEXORA Workspace Backup Export & Import', () => {
     expect(loadContacts()[0]?.name).toBe('Samira Chen');
     expect(loadScheduledMeetings()[0]?.roomCode).toBe('sprint-review-1');
     expect(loadSavedMeetingRecords()['hist-1']?.title).toBe('Sprint Review');
+    expect(loadSavedWhiteboards()[0]?.title).toBe('Sprint Diagram');
     expect(loadCallHistory()).toEqual([]);
   });
 

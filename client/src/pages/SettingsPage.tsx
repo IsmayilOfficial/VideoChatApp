@@ -33,6 +33,7 @@ export const SettingsPage: React.FC = () => {
     scheduledMeetings,
     history,
     savedRecords,
+    savedWhiteboards,
     restoreWorkspaceBackup,
   } = useNexora();
 
@@ -432,7 +433,7 @@ export const SettingsPage: React.FC = () => {
               Contacts, scheduled sessions, call logs, transcripts, and AI notes live in your browser. Export a portable JSON snapshot anytime.
             </p>
             <p className="mt-2 font-mono text-xs text-slate-300 tabular-nums">
-              {contacts.length} contacts · {scheduledMeetings.length} scheduled · {history.length} calls · {Object.keys(savedRecords).length} saved records
+              {contacts.length} contacts · {scheduledMeetings.length} scheduled · {history.length} calls · {Object.keys(savedRecords).length} saved records · {savedWhiteboards.length} boards
             </p>
           </div>
 

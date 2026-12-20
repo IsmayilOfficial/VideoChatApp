@@ -10,6 +10,8 @@ import {
   RoomPublicSummary,
   TranscriptEntry,
   WaitingGuest,
+  WhiteboardElement,
+  WhiteboardPoint,
 } from '../types/signaling';
 import { hashRoomPasscode, sanitizeDisplayName, verifyRoomPasscode } from './tokenService';
 
@@ -17,6 +19,7 @@ const ROOM_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
 const MAX_ROOM_MESSAGES = 200;
 const MAX_ROOM_POLLS = 30;
 const MAX_ROOM_TRANSCRIPTS = 500;
+const MAX_ROOM_WHITEBOARD_ELEMENTS = 250;
 
 function generateRoomCode(): string {
   const bytes = crypto.randomBytes(9);
@@ -68,6 +71,7 @@ export class RoomService {
       messages: [],
       polls: [],
       transcript: [],
+      whiteboard: [],
     };
 
     this.rooms.set(id, room);
@@ -480,6 +484,208 @@ export class RoomService {
       }
     }
     return entry;
+  }
+
+  addWhiteboardElement(
+    roomId: string,
+    authorId: string,
+    input:
+      | {
+          id: string;
+          kind: 'pen';
+          points: WhiteboardPoint[];
+          color: string;
+          strokeWidth: number;
+        }
+      | {
+          id: string;
+          kind: 'rect' | 'ellipse' | 'line';
+          x: number;
+          y: number;
+          width: number;
+          height: number;
+          color: string;
+          strokeWidth: number;
+        }
+      | {
+          id: string;
+          kind: 'sticky';
+          x: number;
+          y: number;
+          width: number;
+          height: number;
+          text: string;
+          color: string;
+        }
+  ): WhiteboardElement | null {
+    const room = this.getRoom(roomId);
+    if (!room) return null;
+    const participant = room.participants.get(authorId);
+    if (!participant) return null;
+
+    const existing = room.whiteboard.find((el) => el.id === input.id);
+    if (existing) {
+      return existing;
+    }
+
+    const now = Date.now();
+    let element: WhiteboardElement;
+
+    if (input.kind === 'pen') {
+      element = {
+        id: input.id,
+        kind: 'pen',
+        points: input.points.slice(0, 600).map((pt) => ({
+          x: Math.round(pt.x * 10) / 10,
+          y: Math.round(pt.y * 10) / 10,
+        })),
+        color: input.color,
+        strokeWidth: input.strokeWidth,
+        authorId: participant.userId,
+        authorName: participant.displayName,
+        createdAt: now,
+        updatedAt: now,
+      };
+    } else if (input.kind === 'sticky') {
+      const cleanText = input.text
+        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+        .slice(0, 280);
+      element = {
+        id: input.id,
+        kind: 'sticky',
+        x: Math.round(input.x * 10) / 10,
+        y: Math.round(input.y * 10) / 10,
+        width: Math.max(80, Math.min(600, Math.round(input.width * 10) / 10)),
+        height: Math.max(60, Math.min(500, Math.round(input.height * 10) / 10)),
+        text: cleanText,
+        color: input.color,
+        authorId: participant.userId,
+        authorName: participant.displayName,
+        createdAt: now,
+        updatedAt: now,
+      };
+    } else {
+      element = {
+        id: input.id,
+        kind: input.kind,
+        x: Math.round(input.x * 10) / 10,
+        y: Math.round(input.y * 10) / 10,
+        width: Math.round(input.width * 10) / 10,
+        height: Math.round(input.height * 10) / 10,
+        color: input.color,
+        strokeWidth: input.strokeWidth,
+        authorId: participant.userId,
+        authorName: participant.displayName,
+        createdAt: now,
+        updatedAt: now,
+      };
+    }
+
+    room.whiteboard.push(element);
+    if (room.whiteboard.length > MAX_ROOM_WHITEBOARD_ELEMENTS) {
+      room.whiteboard.shift();
+    }
+    return element;
+  }
+
+  updateWhiteboardElement(
+    roomId: string,
+    actorId: string,
+    elementId: string,
+    patch: {
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+      text?: string;
+      color?: string;
+    }
+  ): WhiteboardElement | null {
+    const room = this.getRoom(roomId);
+    if (!room) return null;
+    if (!room.participants.has(actorId)) return null;
+
+    const index = room.whiteboard.findIndex((el) => el.id === elementId);
+    if (index === -1) return null;
+
+    const current = room.whiteboard[index];
+    const now = Date.now();
+
+    if (current.kind === 'pen') {
+      const updated: WhiteboardElement = {
+        ...current,
+        ...(patch.color ? { color: patch.color } : {}),
+        updatedAt: now,
+      };
+      room.whiteboard[index] = updated;
+      return updated;
+    }
+
+    if (current.kind === 'sticky') {
+      const cleanText =
+        patch.text !== undefined
+          ? patch.text
+              .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+              .slice(0, 280)
+          : current.text;
+      const updated: WhiteboardElement = {
+        ...current,
+        x: patch.x !== undefined ? Math.round(patch.x * 10) / 10 : current.x,
+        y: patch.y !== undefined ? Math.round(patch.y * 10) / 10 : current.y,
+        width:
+          patch.width !== undefined
+            ? Math.max(80, Math.min(600, Math.round(patch.width * 10) / 10))
+            : current.width,
+        height:
+          patch.height !== undefined
+            ? Math.max(60, Math.min(500, Math.round(patch.height * 10) / 10))
+            : current.height,
+        text: cleanText,
+        color: patch.color ?? current.color,
+        updatedAt: now,
+      };
+      room.whiteboard[index] = updated;
+      return updated;
+    }
+
+    const updated: WhiteboardElement = {
+      ...current,
+      x: patch.x !== undefined ? Math.round(patch.x * 10) / 10 : current.x,
+      y: patch.y !== undefined ? Math.round(patch.y * 10) / 10 : current.y,
+      width: patch.width !== undefined ? Math.round(patch.width * 10) / 10 : current.width,
+      height: patch.height !== undefined ? Math.round(patch.height * 10) / 10 : current.height,
+      color: patch.color ?? current.color,
+      updatedAt: now,
+    };
+    room.whiteboard[index] = updated;
+    return updated;
+  }
+
+  deleteWhiteboardElement(roomId: string, actorId: string, elementId: string): boolean {
+    const room = this.getRoom(roomId);
+    if (!room) return false;
+    if (!room.participants.has(actorId)) return false;
+
+    const prevLength = room.whiteboard.length;
+    room.whiteboard = room.whiteboard.filter((el) => el.id !== elementId);
+    return room.whiteboard.length !== prevLength;
+  }
+
+  clearWhiteboard(
+    roomId: string,
+    actorId: string
+  ): { roomId: string; clearedBy: string; clearedByName: string } | null {
+    const room = this.getRoom(roomId);
+    if (!room) return null;
+    const participant = room.participants.get(actorId);
+    if (!participant) return null;
+
+    room.whiteboard = [];
+    return {
+      roomId: room.id,
+      clearedBy: participant.userId,
+      clearedByName: participant.displayName,
+    };
   }
 
   leaveRoom(roomId: string, userId: string): {
