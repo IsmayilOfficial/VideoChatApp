@@ -169,7 +169,14 @@ export const MeetingRoomPage: React.FC = () => {
     echoCancellation: preferences.echoCancellation,
   });
 
-  const background = useVirtualBackground(media.localStream);
+  const background = useVirtualBackground(media.localStream, {
+    initialConfig: preferences.virtualBackground,
+    videoEnabled: media.mediaState.videoEnabled,
+    paused: media.mediaState.screenSharing,
+    onConfigChange: (nextBg) => {
+      void updatePreferences({ virtualBackground: nextBg });
+    },
+  });
   const effectActive = background.config.mode !== 'none';
 
   const noiseSuppression = useNoiseSuppression(media.localStream, {
@@ -2234,6 +2241,7 @@ export const MeetingRoomPage: React.FC = () => {
           onSelectMode={background.setMode}
           onChangeBlurIntensity={background.setBlurIntensity}
           onSelectPreset={background.selectPreset}
+          onSelectCustomImage={background.selectCustomImage}
           onUploadCustomImage={(file) => {
             background.uploadCustomImage(file);
           }}
@@ -3288,6 +3296,7 @@ export const MeetingRoomPage: React.FC = () => {
         onSelectMode={background.setMode}
         onChangeBlurIntensity={background.setBlurIntensity}
         onSelectPreset={background.selectPreset}
+        onSelectCustomImage={background.selectCustomImage}
         onUploadCustomImage={(file) => {
           background.uploadCustomImage(file);
         }}

@@ -6,6 +6,11 @@ import {
   normalizeUserAvatarConfig,
 } from '../constants/avatars';
 import {
+  DEFAULT_BACKGROUND_CONFIG,
+  MAX_PERSISTED_BG_DATA_URL_LENGTH,
+  normalizeVirtualBackgroundConfig,
+} from '../constants/backgrounds';
+import {
   DEFAULT_ROOM_THEME,
   MAX_PERSISTED_DATA_URL_LENGTH,
   normalizeRoomThemeConfig,
@@ -41,6 +46,7 @@ const defaultPreferences: UserPreferences = {
   roomTheme: DEFAULT_ROOM_THEME,
   avatar: DEFAULT_USER_AVATAR,
   statusBadge: DEFAULT_PARTICIPANT_STATUS,
+  virtualBackground: DEFAULT_BACKGROUND_CONFIG,
   onboardingDismissed: false,
 };
 
@@ -56,6 +62,7 @@ export function loadPreferences(): UserPreferences {
       roomTheme: normalizeRoomThemeConfig(parsed.roomTheme),
       avatar: normalizeUserAvatarConfig(parsed.avatar),
       statusBadge: normalizeParticipantStatus(parsed.statusBadge),
+      virtualBackground: normalizeVirtualBackgroundConfig(parsed.virtualBackground),
     };
   } catch {
     return { ...defaultPreferences };
@@ -89,6 +96,17 @@ export function savePreferences(prefs: UserPreferences): void {
           }
         : normalizedAvatar;
 
+    const normalizedBackground = normalizeVirtualBackgroundConfig(prefs.virtualBackground);
+    const persistableBackground =
+      normalizedBackground.imageUrl &&
+      (normalizedBackground.imageUrl.startsWith('blob:') ||
+        normalizedBackground.imageUrl.length > MAX_PERSISTED_BG_DATA_URL_LENGTH)
+        ? normalizeVirtualBackgroundConfig({
+            ...normalizedBackground,
+            imageUrl: null,
+          })
+        : normalizedBackground;
+
     localStorage.setItem(
       PREFS_KEY,
       JSON.stringify({
@@ -96,6 +114,7 @@ export function savePreferences(prefs: UserPreferences): void {
         roomTheme: persistableTheme,
         avatar: persistableAvatar,
         statusBadge: normalizeParticipantStatus(prefs.statusBadge),
+        virtualBackground: persistableBackground,
       })
     );
   } catch {
@@ -489,6 +508,9 @@ export function importWorkspaceBackup(raw: unknown): BackupImportResult {
       statusBadge: incomingPrefs.statusBadge
         ? normalizeParticipantStatus(incomingPrefs.statusBadge)
         : current.statusBadge,
+      virtualBackground: incomingPrefs.virtualBackground
+        ? normalizeVirtualBackgroundConfig(incomingPrefs.virtualBackground)
+        : current.virtualBackground,
       onboardingDismissed:
         typeof incomingPrefs.onboardingDismissed === 'boolean'
           ? incomingPrefs.onboardingDismissed

@@ -24,6 +24,7 @@ interface BackgroundEffectsPanelProps {
   onSelectMode: (mode: BackgroundEffectMode) => void;
   onChangeBlurIntensity: (intensity: number) => void;
   onSelectPreset: (presetId: string) => void;
+  onSelectCustomImage?: () => void;
   onUploadCustomImage: (file: File) => void;
   onClearCustomImage: () => void;
 }
@@ -64,6 +65,7 @@ export const BackgroundEffectsPanel: React.FC<BackgroundEffectsPanelProps> = ({
   onSelectMode,
   onChangeBlurIntensity,
   onSelectPreset,
+  onSelectCustomImage,
   onUploadCustomImage,
   onClearCustomImage,
 }) => {
@@ -272,23 +274,33 @@ export const BackgroundEffectsPanel: React.FC<BackgroundEffectsPanelProps> = ({
 
               {customImageUrl && (
                 <div
-                  className={`flex items-center gap-3 rounded-xl border p-2.5 ${
+                  className={`flex items-center gap-3 rounded-xl border p-2.5 transition-colors ${
                     config.presetId === null
                       ? 'border-cyan-400/60 bg-cyan-500/10'
-                      : 'border-white/10 bg-[#12182B]'
+                      : 'border-white/10 bg-[#12182B] hover:border-white/25'
                   }`}
                 >
-                  <img
-                    src={customImageUrl}
-                    alt={config.customImageName || 'Custom background'}
-                    className="h-12 w-20 shrink-0 rounded-lg object-cover border border-white/10"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-medium text-slate-100">
-                      {config.customImageName || 'Custom image'}
+                  <button
+                    type="button"
+                    onClick={() => onSelectCustomImage?.()}
+                    aria-label={`Use custom background ${config.customImageName || 'image'}`}
+                    aria-pressed={config.presetId === null}
+                    className="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded-lg"
+                  >
+                    <img
+                      src={customImageUrl}
+                      alt={config.customImageName || 'Custom background'}
+                      className="h-12 w-20 shrink-0 rounded-lg object-cover border border-white/10"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-xs font-medium text-slate-100">
+                        {config.customImageName || 'Custom image'}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {config.presetId === null ? 'Active custom background' : 'Click to apply'}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-400">Uploaded image</div>
-                  </div>
+                  </button>
                   <button
                     type="button"
                     onClick={onClearCustomImage}

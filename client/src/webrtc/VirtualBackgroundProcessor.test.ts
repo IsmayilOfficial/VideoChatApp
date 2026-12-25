@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_BACKGROUND_CONFIG } from '../constants/backgrounds';
+import {
+  BACKGROUND_PRESETS,
+  clampBlurIntensity,
+  DEFAULT_BACKGROUND_CONFIG,
+  normalizeVirtualBackgroundConfig,
+} from '../constants/backgrounds';
 import {
   computeCoverRect,
   VirtualBackgroundProcessor,
@@ -68,8 +73,40 @@ describe('VirtualBackgroundProcessor', () => {
       imageUrl: 'data:image/png;base64,iVBORw0KGgo=',
     });
 
+    processor.setVideoEnabled(false);
+    processor.setPaused(true);
+    processor.setPaused(false);
+    processor.setVideoEnabled(true);
+
     processor.destroy();
     expect(() => processor.destroy()).not.toThrow();
     cancelSpy.mockRestore();
+  });
+});
+
+describe('VirtualBackground config helpers', () => {
+  it('clamps blur intensity between 4 and 36', () => {
+    expect(clampBlurIntensity(1)).toBe(4);
+    expect(clampBlurIntensity(14)).toBe(14);
+    expect(clampBlurIntensity(99)).toBe(36);
+    expect(clampBlurIntensity(Number.NaN)).toBe(DEFAULT_BACKGROUND_CONFIG.blurIntensity);
+  });
+
+  it('normalizes preset and rejects transient blob URLs on persistence load', () => {
+    const presetNormalized = normalizeVirtualBackgroundConfig({
+      mode: 'image',
+      presetId: BACKGROUND_PRESETS[1].id,
+      blurIntensity: 18,
+    });
+    expect(presetNormalized.mode).toBe('image');
+    expect(presetNormalized.imageUrl).toBe(BACKGROUND_PRESETS[1].url);
+
+    const blobNormalized = normalizeVirtualBackgroundConfig({
+      mode: 'image',
+      presetId: null,
+      imageUrl: 'blob:https://example.com/1234',
+    });
+    expect(blobNormalized.presetId).toBe(BACKGROUND_PRESETS[0].id);
+    expect(blobNormalized.imageUrl).toBe(BACKGROUND_PRESETS[0].url);
   });
 });

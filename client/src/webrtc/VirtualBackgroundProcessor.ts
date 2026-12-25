@@ -7,6 +7,12 @@ export interface CoverRect {
   dHeight: number;
 }
 
+export interface VirtualBackgroundProcessorOptions {
+  videoEnabled?: boolean;
+  paused?: boolean;
+  onImageError?: (url: string) => void;
+}
+
 /**
  * Computes destination rectangle that preserves source aspect ratio while
  * completely covering the destination frame (CSS `object-fit: cover`).
@@ -49,10 +55,11 @@ const DEFAULT_WIDTH = 960;
 const DEFAULT_HEIGHT = 540;
 const MAX_WIDTH = 1280;
 const TARGET_FPS = 30;
+const FRAME_INTERVAL_MS = 1000 / TARGET_FPS;
 
 /**
  * Pure client-side HTML5 Canvas 2D processor for virtual background blur and
- * image replacement. Runs locally without external CDNs or network requests.
+ * custom image replacement. Runs locally without external CDNs or network requests.
  *
  * Outputs a MediaStream combining the processed canvas video track with the
  * untouched audio tracks from the source stream.
@@ -75,19 +82,36 @@ export class VirtualBackgroundProcessor {
   private bgImageLoaded = false;
 
   private config: VirtualBackgroundConfig;
+  private videoEnabled: boolean;
+  private paused: boolean;
+  private onImageError?: (url: string) => void;
   private rafId: number | null = null;
+  private lastRenderTs = 0;
   private maskWidth = 0;
   private maskHeight = 0;
   private supportsCtxFilter = false;
   private destroyed = false;
 
-  constructor(initialConfig: VirtualBackgroundConfig) {
+  private handleVideoReady = () => {
+    if (!this.destroyed && this.videoEnabled && !this.paused) {
+      this.renderFrame();
+    }
+  };
+
+  constructor(
+    initialConfig: VirtualBackgroundConfig,
+    options: VirtualBackgroundProcessorOptions = {}
+  ) {
     this.config = { ...initialConfig };
+    this.videoEnabled = options.videoEnabled ?? true;
+    this.paused = options.paused ?? false;
+    this.onImageError = options.onImageError;
 
     this.videoEl = document.createElement('video');
     this.videoEl.muted = true;
     this.videoEl.playsInline = true;
     this.videoEl.autoplay = true;
+    this.videoEl.addEventListener?.('loadeddata', this.handleVideoReady);
 
     this.outputCanvas = document.createElement('canvas');
     this.outputCanvas.width = DEFAULT_WIDTH;
@@ -131,6 +155,9 @@ export class VirtualBackgroundProcessor {
     if (!this.outputStream) {
       const captured = this.outputCanvas.captureStream(TARGET_FPS);
       const videoTrack = captured.getVideoTracks()[0] || null;
+      if (videoTrack) {
+        videoTrack.enabled = this.videoEnabled;
+      }
       this.canvasVideoTrack = videoTrack;
       this.outputStream = new MediaStream();
       if (videoTrack) {
@@ -139,8 +166,10 @@ export class VirtualBackgroundProcessor {
       this.syncAudioTracks(sourceStream);
     }
 
-    this.renderFrame();
-    this.scheduleLoop();
+    if (this.videoEnabled && !this.paused) {
+      this.renderFrame();
+      this.scheduleLoop();
+    }
 
     return this.outputStream;
   }
@@ -164,6 +193,24 @@ export class VirtualBackgroundProcessor {
     if (this.destroyed) return;
     this.config = { ...config };
     this.syncBackgroundImage(config.imageUrl);
+    if (this.videoEnabled && !this.paused) {
+      this.renderFrame();
+    }
+  }
+
+  setVideoEnabled(enabled: boolean): void {
+    if (this.destroyed || this.videoEnabled === enabled) return;
+    this.videoEnabled = enabled;
+    if (this.canvasVideoTrack) {
+      this.canvasVideoTrack.enabled = enabled;
+    }
+    this.syncLoopState();
+  }
+
+  setPaused(paused: boolean): void {
+    if (this.destroyed || this.paused === paused) return;
+    this.paused = paused;
+    this.syncLoopState();
   }
 
   getOutputStream(): MediaStream | null {
@@ -172,6 +219,25 @@ export class VirtualBackgroundProcessor {
 
   getProcessedVideoTrack(): MediaStreamTrack | null {
     return this.canvasVideoTrack;
+  }
+
+  private syncLoopState(): void {
+    if (this.destroyed) return;
+    if (!this.videoEnabled || this.paused) {
+      this.stopLoop();
+      return;
+    }
+    if (this.outputStream) {
+      this.renderFrame();
+      this.scheduleLoop();
+    }
+  }
+
+  private stopLoop(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
   }
 
   private syncAudioTracks(sourceStream: MediaStream): void {
@@ -195,15 +261,21 @@ export class VirtualBackgroundProcessor {
     }
 
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      img.crossOrigin = 'anonymous';
+    }
     img.referrerPolicy = 'no-referrer';
     img.onload = () => {
       if (this.destroyed || this.bgImageUrl !== url) return;
       this.bgImageLoaded = true;
+      if (this.videoEnabled && !this.paused) {
+        this.renderFrame();
+      }
     };
     img.onerror = () => {
       if (this.destroyed || this.bgImageUrl !== url) return;
       this.bgImageLoaded = false;
+      this.onImageError?.(url);
     };
     img.src = url;
     this.bgImage = img;
@@ -226,7 +298,7 @@ export class VirtualBackgroundProcessor {
   }
 
   /**
-   * Builds a soft, feathered portrait silhouette mask (head + shoulders ellipse
+   * Builds a soft, feathered portrait silhouette mask (head, neck, and shoulders
    * union) used to composite the sharp foreground speaker cleanly over blurred
    * or replaced backgrounds without harsh cutout edges.
    */
@@ -240,13 +312,13 @@ export class VirtualBackgroundProcessor {
 
     const cx = width * 0.5;
 
-    // Head & upper torso oval with soft feathered edge
+    // Head & upper-neck oval with soft feathered transition
     ctx.save();
-    ctx.translate(cx, height * 0.36);
-    ctx.scale(width * 0.23, height * 0.32);
-    const headGrad = ctx.createRadialGradient(0, 0, 0.52, 0, 0, 1);
+    ctx.translate(cx, height * 0.35);
+    ctx.scale(width * 0.22, height * 0.31);
+    const headGrad = ctx.createRadialGradient(0, 0, 0.55, 0, 0, 1);
     headGrad.addColorStop(0, 'rgba(255,255,255,1)');
-    headGrad.addColorStop(0.75, 'rgba(255,255,255,0.96)');
+    headGrad.addColorStop(0.76, 'rgba(255,255,255,0.96)');
     headGrad.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = headGrad;
     ctx.beginPath();
@@ -254,13 +326,27 @@ export class VirtualBackgroundProcessor {
     ctx.fill();
     ctx.restore();
 
-    // Shoulders & lower torso oval seamlessly anchored near bottom edge
+    // Neck bridge oval so collar/chin never dips between head and torso
     ctx.save();
-    ctx.translate(cx, height * 0.94);
-    ctx.scale(width * 0.44, height * 0.46);
-    const torsoGrad = ctx.createRadialGradient(0, 0, 0.54, 0, 0, 1);
+    ctx.translate(cx, height * 0.58);
+    ctx.scale(width * 0.17, height * 0.16);
+    const neckGrad = ctx.createRadialGradient(0, 0, 0.5, 0, 0, 1);
+    neckGrad.addColorStop(0, 'rgba(255,255,255,1)');
+    neckGrad.addColorStop(0.8, 'rgba(255,255,255,0.94)');
+    neckGrad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = neckGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Shoulders & torso curve anchored across lower edge
+    ctx.save();
+    ctx.translate(cx, height * 0.96);
+    ctx.scale(width * 0.45, height * 0.46);
+    const torsoGrad = ctx.createRadialGradient(0, 0, 0.56, 0, 0, 1);
     torsoGrad.addColorStop(0, 'rgba(255,255,255,1)');
-    torsoGrad.addColorStop(0.78, 'rgba(255,255,255,0.96)');
+    torsoGrad.addColorStop(0.79, 'rgba(255,255,255,0.96)');
     torsoGrad.addColorStop(1, 'rgba(255,255,255,0)');
     ctx.fillStyle = torsoGrad;
     ctx.beginPath();
@@ -326,6 +412,10 @@ export class VirtualBackgroundProcessor {
     if (this.destroyed || !this.outputCtx) return;
 
     const ctx = this.outputCtx;
+    if (this.supportsCtxFilter) {
+      ctx.filter = 'none';
+    }
+
     const hasVideoDimensions =
       this.videoEl.readyState >= 2 && this.videoEl.videoWidth > 0 && this.videoEl.videoHeight > 0;
 
@@ -372,10 +462,16 @@ export class VirtualBackgroundProcessor {
   }
 
   private scheduleLoop(): void {
-    if (this.destroyed || this.rafId !== null) return;
-    const tick = () => {
-      if (this.destroyed) return;
-      this.renderFrame();
+    if (this.destroyed || this.rafId !== null || !this.videoEnabled || this.paused) return;
+    const tick = (now: number) => {
+      if (this.destroyed || !this.videoEnabled || this.paused) {
+        this.rafId = null;
+        return;
+      }
+      if (now - this.lastRenderTs >= FRAME_INTERVAL_MS - 1) {
+        this.lastRenderTs = now;
+        this.renderFrame();
+      }
       this.rafId = requestAnimationFrame(tick);
     };
     this.rafId = requestAnimationFrame(tick);
@@ -383,10 +479,8 @@ export class VirtualBackgroundProcessor {
 
   destroy(): void {
     this.destroyed = true;
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
-    }
+    this.stopLoop();
+    this.videoEl.removeEventListener?.('loadeddata', this.handleVideoReady);
 
     this.videoEl.pause();
     this.videoEl.srcObject = null;

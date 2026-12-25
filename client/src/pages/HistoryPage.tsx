@@ -274,6 +274,11 @@ export const HistoryPage: React.FC = () => {
         open={Boolean(selectedRecord)}
         onClose={() => setSelectedRecordId(null)}
       />
+
+      <CloudRecordingsModal
+        open={cloudRecordingsOpen}
+        onClose={() => setCloudRecordingsOpen(false)}
+      />
     </div>
   );
 };

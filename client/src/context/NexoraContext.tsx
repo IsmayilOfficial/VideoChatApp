@@ -190,6 +190,16 @@ export const NexoraProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const directBackground = useVirtualBackground(directMedia.localStream, {
     enabled: directCallPhase !== 'idle',
+    videoEnabled: directMedia.mediaState.videoEnabled,
+    paused: directMedia.mediaState.screenSharing,
+    initialConfig: preferences.virtualBackground,
+    onConfigChange: (nextBg) => {
+      setPreferences((prev) => {
+        const next = { ...prev, virtualBackground: nextBg };
+        savePreferences(next);
+        return next;
+      });
+    },
   });
   const directNoiseSuppression = useNoiseSuppression(directMedia.localStream, {
     enabled: directCallPhase !== 'idle',

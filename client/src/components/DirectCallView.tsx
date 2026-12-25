@@ -922,6 +922,7 @@ export const DirectCallView: React.FC = () => {
         onSelectMode={directBackground.setMode}
         onChangeBlurIntensity={directBackground.setBlurIntensity}
         onSelectPreset={directBackground.selectPreset}
+        onSelectCustomImage={directBackground.selectCustomImage}
         onUploadCustomImage={(file) => {
           directBackground.uploadCustomImage(file);
         }}

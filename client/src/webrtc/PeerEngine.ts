@@ -151,9 +151,15 @@ export class PeerEngine {
 
   async replaceTrack(kind: 'audio' | 'video', newTrack: MediaStreamTrack | null, stream?: MediaStream): Promise<void> {
     if (this.destroyed) return;
-    const sender = this.pc.getSenders().find((s) => s.track?.kind === kind);
+    const sender =
+      this.pc.getSenders().find((s) => s.track?.kind === kind) ||
+      this.pc
+        .getTransceivers?.()
+        .find((t) => t.sender.track?.kind === kind || t.receiver.track?.kind === kind)?.sender;
     if (sender) {
-      await sender.replaceTrack(newTrack);
+      if (sender.track !== newTrack) {
+        await sender.replaceTrack(newTrack);
+      }
     } else if (newTrack && stream) {
       this.pc.addTrack(newTrack, stream);
     }

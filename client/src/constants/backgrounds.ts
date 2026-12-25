@@ -56,3 +56,71 @@ export const ACCEPTED_BACKGROUND_MIME_TYPES = new Set([
 ]);
 
 export const MAX_CUSTOM_BACKGROUND_BYTES = 8 * 1024 * 1024;
+export const MAX_PERSISTED_BG_DATA_URL_LENGTH = 900 * 1024;
+
+export function clampBlurIntensity(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_BACKGROUND_CONFIG.blurIntensity;
+  return Math.max(4, Math.min(36, Math.round(value)));
+}
+
+export function normalizeVirtualBackgroundConfig(
+  raw?: Partial<VirtualBackgroundConfig> | null
+): VirtualBackgroundConfig {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_BACKGROUND_CONFIG };
+  }
+
+  const mode =
+    raw.mode === 'none' || raw.mode === 'blur' || raw.mode === 'image'
+      ? raw.mode
+      : DEFAULT_BACKGROUND_CONFIG.mode;
+
+  const blurIntensity = clampBlurIntensity(
+    typeof raw.blurIntensity === 'number' ? raw.blurIntensity : DEFAULT_BACKGROUND_CONFIG.blurIntensity
+  );
+
+  const matchedPreset =
+    typeof raw.presetId === 'string'
+      ? BACKGROUND_PRESETS.find((preset) => preset.id === raw.presetId) || null
+      : null;
+
+  if (matchedPreset) {
+    return {
+      mode,
+      blurIntensity,
+      presetId: matchedPreset.id,
+      imageUrl: matchedPreset.url,
+      customImageName:
+        typeof raw.customImageName === 'string' ? raw.customImageName.slice(0, 80) : null,
+    };
+  }
+
+  const safeCustomUrl =
+    typeof raw.imageUrl === 'string' &&
+    raw.imageUrl.startsWith('data:image/') &&
+    raw.imageUrl.length <= MAX_PERSISTED_BG_DATA_URL_LENGTH
+      ? raw.imageUrl
+      : null;
+
+  if (mode === 'image' && !safeCustomUrl) {
+    const fallback = BACKGROUND_PRESETS[0];
+    return {
+      mode: 'image',
+      blurIntensity,
+      presetId: fallback?.id || null,
+      imageUrl: fallback?.url || null,
+      customImageName: null,
+    };
+  }
+
+  return {
+    mode,
+    blurIntensity,
+    presetId: null,
+    imageUrl: safeCustomUrl,
+    customImageName:
+      safeCustomUrl && typeof raw.customImageName === 'string'
+        ? raw.customImageName.slice(0, 80)
+        : null,
+  };
+}

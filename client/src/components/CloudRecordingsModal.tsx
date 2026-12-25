@@ -3,10 +3,8 @@ import {
   AlertCircle,
   Cloud,
   Download,
-  FileText,
   Film,
   Loader2,
-  Maximize2,
   Play,
   RefreshCw,
   ShieldCheck,
@@ -40,7 +38,7 @@ export const CloudRecordingsModal: React.FC<CloudRecordingsModalProps> = ({
   onClose,
   roomId,
 }) => {
-  const { sessionToken, savedRecords, removeRecord, pushToast } = useNexora();
+  const { sessionToken, pushToast } = useNexora();
   const [serverRecordings, setServerRecordings] = useState<CloudRecording[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);

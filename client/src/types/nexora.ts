@@ -124,6 +124,7 @@ export interface UserPreferences {
   roomTheme?: RoomThemeConfig;
   avatar?: UserAvatarConfig;
   statusBadge?: ParticipantStatusBadge;
+  virtualBackground?: VirtualBackgroundConfig;
   onboardingDismissed: boolean;
 }
 

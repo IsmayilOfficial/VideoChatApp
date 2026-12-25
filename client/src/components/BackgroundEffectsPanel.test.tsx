@@ -98,4 +98,30 @@ describe('BackgroundEffectsPanel', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('allows re-selecting and removing an uploaded custom image', () => {
+    const onSelectCustomImage = vi.fn();
+    const onClearCustomImage = vi.fn();
+    render(
+      <BackgroundEffectsPanel
+        {...baseProps}
+        customImageUrl="data:image/png;base64,iVBORw0KGgo="
+        config={{
+          ...DEFAULT_BACKGROUND_CONFIG,
+          mode: 'image',
+          presetId: BACKGROUND_PRESETS[0].id,
+          imageUrl: BACKGROUND_PRESETS[0].url,
+          customImageName: 'studio-wall.png',
+        }}
+        onSelectCustomImage={onSelectCustomImage}
+        onClearCustomImage={onClearCustomImage}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /use custom background studio-wall\.png/i }));
+    expect(onSelectCustomImage).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: /remove custom background image/i }));
+    expect(onClearCustomImage).toHaveBeenCalledTimes(1);
+  });
 });
