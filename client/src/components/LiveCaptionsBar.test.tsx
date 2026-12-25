@@ -29,4 +29,23 @@ describe('LiveCaptionsBar', () => {
     const textEl = screen.getByText('Testing live captions');
     expect(textEl.className).toContain('italic');
   });
+
+  it('renders translated caption text with language badge above original text', () => {
+    render(
+      <LiveCaptionsBar
+        visible
+        listening
+        caption={{
+          speakerName: 'Elena',
+          text: 'Let us ship today.',
+          translatedText: 'Lancemos hoy.',
+          translationBadge: 'ES',
+        }}
+      />
+    );
+    expect(screen.getByText('Elena:')).toBeInTheDocument();
+    expect(screen.getByText('ES')).toBeInTheDocument();
+    expect(screen.getByText('Lancemos hoy.')).toBeInTheDocument();
+    expect(screen.getByText('Let us ship today.')).toBeInTheDocument();
+  });
 });

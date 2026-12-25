@@ -412,4 +412,15 @@ export const uploadRecordingJsonSchema = z.object({
   transcriptEntries: z.array(recordingTranscriptEntrySchema).optional().default([]),
 });
 
+export const translateCaptionSchema = z.object({
+  text: z.string().trim().min(1, 'Caption text is required').max(1000),
+  targetLanguage: z
+    .string()
+    .trim()
+    .min(2)
+    .max(16)
+    .regex(/^[a-zA-Z-]+$/, 'Invalid target language code'),
+  sourceLanguage: z.string().trim().max(16).optional(),
+});
+
 

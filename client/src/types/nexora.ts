@@ -125,6 +125,7 @@ export interface UserPreferences {
   avatar?: UserAvatarConfig;
   statusBadge?: ParticipantStatusBadge;
   virtualBackground?: VirtualBackgroundConfig;
+  preferredCaptionTranslationLang?: string;
   onboardingDismissed: boolean;
 }
 
@@ -294,6 +295,16 @@ export interface GeneratedMeetingNotes {
 
 export type NotesExportFormat = 'md' | 'txt' | 'json';
 
+export interface SpeakerStatEntry {
+  userId: string;
+  name: string;
+  speakingSec: number;
+  sharePct: number;
+  utteranceCount: number;
+  wordCount: number;
+  isSelf?: boolean;
+}
+
 export interface SavedMeetingRecord {
   historyId: string;
   kind: 'room' | 'direct';
@@ -305,6 +316,7 @@ export interface SavedMeetingRecord {
   participants: string[];
   transcriptEntries: TranscriptEntry[];
   notes: GeneratedMeetingNotes | null;
+  speakerStats?: SpeakerStatEntry[];
 }
 
 export interface CloudRecording {

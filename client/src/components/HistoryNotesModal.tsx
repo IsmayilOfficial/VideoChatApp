@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Download, FileText, ListChecks, X } from 'lucide-react';
+import { BarChart2, Download, FileText, ListChecks, X } from 'lucide-react';
 import { useNexora } from '../context/NexoraContext';
 import { generateMeetingNotesApi } from '../services/api';
 import { SavedMeetingRecord, TranscriptExportFormat } from '../types/nexora';
@@ -31,7 +31,7 @@ export const HistoryNotesModal: React.FC<HistoryNotesModalProps> = ({
   const { sessionToken, userId, saveRecord, toggleSavedActionItem, pushToast } =
     useNexora();
 
-  const [tab, setTab] = useState<'notes' | 'transcript'>('notes');
+  const [tab, setTab] = useState<'notes' | 'transcript' | 'speakers'>('notes');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -166,6 +166,20 @@ export const HistoryNotesModal: React.FC<HistoryNotesModalProps> = ({
             <FileText className="h-3.5 w-3.5" />
             <span>Transcript ({record.transcriptEntries.length})</span>
           </button>
+          {record.speakerStats && record.speakerStats.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setTab('speakers')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                tab === 'speakers'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <BarChart2 className="h-3.5 w-3.5" />
+              <span>Speakers ({record.speakerStats.length})</span>
+            </button>
+          )}
         </div>
 
         {/* Body */}
@@ -190,7 +204,7 @@ export const HistoryNotesModal: React.FC<HistoryNotesModalProps> = ({
                 })
               }
             />
-          ) : (
+          ) : tab === 'transcript' ? (
             <div className="flex h-full flex-col">
               <div className="flex-1 space-y-2.5 overflow-y-auto p-6">
                 {record.transcriptEntries.length === 0 ? (
@@ -248,6 +262,41 @@ export const HistoryNotesModal: React.FC<HistoryNotesModalProps> = ({
                   ))}
                 </div>
               </div>
+            </div>
+          ) : (
+            <div className="h-full overflow-y-auto p-6 space-y-3">
+              {(record.speakerStats || []).map((speaker) => (
+                <div
+                  key={speaker.userId}
+                  className="rounded-xl border border-white/10 bg-[#12182B]/90 p-3.5"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span
+                      className={`truncate font-semibold ${
+                        speaker.isSelf ? 'text-cyan-300' : 'text-slate-100'
+                      }`}
+                    >
+                      {speaker.name}
+                      {speaker.isSelf ? ' (You)' : ''}
+                    </span>
+                    <span className="font-mono tabular-nums text-cyan-200">
+                      {speaker.sharePct}% · {formatDuration(speaker.speakingSec)}
+                    </span>
+                  </div>
+                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                    <div
+                      className={`h-full rounded-full ${
+                        speaker.isSelf ? 'bg-cyan-400' : 'bg-indigo-400'
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(2, speaker.sharePct))}%` }}
+                    />
+                  </div>
+                  <div className="mt-2 flex items-center justify-between font-mono text-[11px] text-slate-400 tabular-nums">
+                    <span>{speaker.utteranceCount} turns</span>
+                    <span>{speaker.wordCount} words</span>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </div>

@@ -10,6 +10,7 @@ import {
   MAX_PERSISTED_BG_DATA_URL_LENGTH,
   normalizeVirtualBackgroundConfig,
 } from '../constants/backgrounds';
+import { normalizeCaptionTranslationLang } from '../constants/captionLanguages';
 import {
   DEFAULT_ROOM_THEME,
   MAX_PERSISTED_DATA_URL_LENGTH,
@@ -47,6 +48,7 @@ const defaultPreferences: UserPreferences = {
   avatar: DEFAULT_USER_AVATAR,
   statusBadge: DEFAULT_PARTICIPANT_STATUS,
   virtualBackground: DEFAULT_BACKGROUND_CONFIG,
+  preferredCaptionTranslationLang: 'off',
   onboardingDismissed: false,
 };
 
@@ -63,6 +65,9 @@ export function loadPreferences(): UserPreferences {
       avatar: normalizeUserAvatarConfig(parsed.avatar),
       statusBadge: normalizeParticipantStatus(parsed.statusBadge),
       virtualBackground: normalizeVirtualBackgroundConfig(parsed.virtualBackground),
+      preferredCaptionTranslationLang: normalizeCaptionTranslationLang(
+        parsed.preferredCaptionTranslationLang
+      ),
     };
   } catch {
     return { ...defaultPreferences };
@@ -115,6 +120,9 @@ export function savePreferences(prefs: UserPreferences): void {
         avatar: persistableAvatar,
         statusBadge: normalizeParticipantStatus(prefs.statusBadge),
         virtualBackground: persistableBackground,
+        preferredCaptionTranslationLang: normalizeCaptionTranslationLang(
+          prefs.preferredCaptionTranslationLang
+        ),
       })
     );
   } catch {
@@ -511,6 +519,9 @@ export function importWorkspaceBackup(raw: unknown): BackupImportResult {
       virtualBackground: incomingPrefs.virtualBackground
         ? normalizeVirtualBackgroundConfig(incomingPrefs.virtualBackground)
         : current.virtualBackground,
+      preferredCaptionTranslationLang: incomingPrefs.preferredCaptionTranslationLang
+        ? normalizeCaptionTranslationLang(incomingPrefs.preferredCaptionTranslationLang)
+        : current.preferredCaptionTranslationLang,
       onboardingDismissed:
         typeof incomingPrefs.onboardingDismissed === 'boolean'
           ? incomingPrefs.onboardingDismissed

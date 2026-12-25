@@ -6,9 +6,14 @@ import {
   generateMeetingNotesSchema,
   recordingTranscriptEntrySchema,
   roomIdParamSchema,
+  translateCaptionSchema,
   uploadRecordingJsonSchema,
   verifyRoomSchema,
 } from '../middleware/validation';
+import {
+  CaptionTranslationError,
+  translateCaptionLine,
+} from '../services/captionTranslationService';
 import { getIceConfiguration } from '../services/iceService';
 import { generateMeetingNotes, MeetingNotesError } from '../services/meetingNotesService';
 import { recordingStorageService } from '../services/recordingStorageService';
@@ -116,6 +121,29 @@ export function createApiRouter(): Router {
       }
       res.status(502).json({
         error: err instanceof Error ? err.message : 'Unable to generate meeting notes.',
+      });
+    }
+  });
+
+  router.post('/ai/translate-caption', requireSessionAuth, async (req, res) => {
+    const parsed = translateCaptionSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: parsed.error.issues[0]?.message || 'Invalid caption translation payload.',
+      });
+      return;
+    }
+
+    try {
+      const result = await translateCaptionLine(parsed.data);
+      res.json(result);
+    } catch (err) {
+      if (err instanceof CaptionTranslationError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to translate caption.',
       });
     }
   });

@@ -1,25 +1,33 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BarChart2,
   Check,
   Copy,
   Download,
   FileText,
+  Languages,
+  Loader2,
   Mic,
   MicOff,
   Search,
   Subtitles,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
-import { TranscriptEntry, TranscriptExportFormat } from '../types/nexora';
-import { formatTimestamp } from '../utils/formatters';
+import {
+  CAPTION_TRANSLATION_OPTIONS,
+  getCaptionTranslationOption,
+} from '../constants/captionLanguages';
+import { SPEECH_LANGUAGE_OPTIONS } from '../hooks/useSpeechTranscription';
+import { SpeakerStatEntry, TranscriptEntry, TranscriptExportFormat } from '../types/nexora';
+import { formatDuration, formatTimestamp } from '../utils/formatters';
 import {
   buildTranscriptExport,
   downloadTranscriptFile,
   filterTranscriptEntries,
   getUniqueTranscriptSpeakers,
 } from '../utils/transcriptExport';
-import { SPEECH_LANGUAGE_OPTIONS } from '../hooks/useSpeechTranscription';
 
 export interface InterimCaptionItem {
   senderId: string;
@@ -37,11 +45,18 @@ interface TranscriptPanelProps {
   listening: boolean;
   audioEnabled: boolean;
   language: string;
+  translationLanguage?: string;
+  translationsByEntryId?: Record<string, string>;
+  translating?: boolean;
+  translationError?: string | null;
+  speakerStats?: SpeakerStatEntry[];
+  totalSpeakingSec?: number;
   error?: string | null;
   localInterimText?: string;
   remoteInterims?: InterimCaptionItem[];
   onToggleTranscription: () => void;
   onChangeLanguage: (language: string) => void;
+  onChangeTranslationLanguage?: (language: string) => void;
   onClearEntries: () => void;
   onExported?: (format: TranscriptExportFormat) => void;
   onClose?: () => void;
@@ -90,15 +105,23 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   listening,
   audioEnabled,
   language,
+  translationLanguage = 'off',
+  translationsByEntryId = {},
+  translating = false,
+  translationError = null,
+  speakerStats = [],
+  totalSpeakingSec = 0,
   error,
   localInterimText = '',
   remoteInterims = [],
   onToggleTranscription,
   onChangeLanguage,
+  onChangeTranslationLanguage,
   onClearEntries,
   onExported,
   onClose,
 }) => {
+  const [viewMode, setViewMode] = useState<'feed' | 'stats'>('feed');
   const [searchQuery, setSearchQuery] = useState('');
   const [speakerFilter, setSpeakerFilter] = useState('all');
   const [copied, setCopied] = useState(false);
@@ -122,10 +145,10 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   );
 
   useEffect(() => {
-    if (!searchQuery.trim() && speakerFilter === 'all') {
+    if (viewMode === 'feed' && !searchQuery.trim() && speakerFilter === 'all') {
       endRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [entries.length, localInterimText, remoteInterims.length, searchQuery, speakerFilter]);
+  }, [entries.length, localInterimText, remoteInterims.length, searchQuery, speakerFilter, viewMode]);
 
   useEffect(() => {
     return () => {
@@ -195,6 +218,9 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     ? 'Listening live'
     : 'Starting speech recognition…';
 
+  const targetOption = getCaptionTranslationOption(translationLanguage);
+  const translationActive = targetOption.code !== 'off';
+
   return (
     <div className="flex h-full flex-col">
       {/* Header */}
@@ -230,13 +256,49 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
           )}
         </div>
 
-        {/* Toggle + Language */}
+        {/* View Mode Switcher: Live Feed vs Speaker Stats */}
+        <div
+          role="tablist"
+          aria-label="Transcript panel view"
+          className="grid grid-cols-2 gap-1 rounded-xl border border-white/10 bg-[#080B15] p-1"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'feed'}
+            onClick={() => setViewMode('feed')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+              viewMode === 'feed'
+                ? 'bg-[#17203A] text-slate-100 shadow-sm'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Subtitles className="h-3.5 w-3.5" />
+            <span>Live Feed</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'stats'}
+            onClick={() => setViewMode('stats')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+              viewMode === 'stats'
+                ? 'bg-[#17203A] text-cyan-200 shadow-sm'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <BarChart2 className="h-3.5 w-3.5" />
+            <span>Speaker Stats</span>
+          </button>
+        </div>
+
+        {/* Toggle + Spoken Language */}
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onToggleTranscription}
             disabled={!supported}
-            className={`inline-flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:cursor-not-allowed disabled:opacity-45 ${
+            className={`inline-flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap ${
               enabled
                 ? 'border-cyan-400/40 bg-cyan-500/15 text-cyan-100 hover:bg-cyan-500/25'
                 : 'border-white/10 bg-[#12182B] text-slate-200 hover:bg-white/5'
@@ -270,58 +332,89 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
           </select>
         </div>
 
-        {/* Search & Speaker filter */}
-        <div className="space-y-2">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search transcript..."
-              aria-label="Search transcript"
-              className="min-h-[36px] w-full rounded-xl border border-white/10 bg-[#12182B] pl-8 pr-8 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Clear transcript search"
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-100"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center justify-between gap-2">
-            <select
-              aria-label="Filter by speaker"
-              value={speakerFilter}
-              onChange={(e) => setSpeakerFilter(e.target.value)}
-              className="min-h-[32px] min-w-0 flex-1 rounded-lg border border-white/10 bg-[#12182B] px-2 text-[11px] text-slate-300 focus:border-indigo-500 focus:outline-none"
+        {/* Live Caption Translation Selector */}
+        {onChangeTranslationLanguage && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#101629] px-2.5 py-1.5">
+            <label
+              htmlFor="caption-translation-select"
+              className="flex items-center gap-1.5 text-[11px] font-medium text-slate-300 whitespace-nowrap"
             >
-              <option value="all" className="bg-[#0B0F1A] text-slate-100">
-                All speakers ({entries.length})
-              </option>
-              {speakers.map((speaker) => (
-                <option
-                  key={speaker.id}
-                  value={speaker.id}
-                  className="bg-[#0B0F1A] text-slate-100"
-                >
-                  {speaker.label}
+              <Languages
+                className={`h-3.5 w-3.5 ${translationActive ? 'text-cyan-300' : 'text-slate-400'}`}
+              />
+              <span>Translate to</span>
+              {translating && <Loader2 className="h-3 w-3 animate-spin text-cyan-300" />}
+            </label>
+            <select
+              id="caption-translation-select"
+              aria-label="Translate captions to"
+              value={translationLanguage}
+              onChange={(e) => onChangeTranslationLanguage(e.target.value)}
+              className="min-h-[28px] max-w-[140px] rounded-lg border border-white/10 bg-[#0A0F1D] px-2 text-[11px] text-slate-100 focus:border-indigo-500 focus:outline-none"
+            >
+              {CAPTION_TRANSLATION_OPTIONS.map((opt) => (
+                <option key={opt.code} value={opt.code} className="bg-[#0B0F1A] text-slate-100">
+                  {opt.label}
                 </option>
               ))}
             </select>
-
-            {hasFilters && (
-              <span className="shrink-0 font-mono text-[11px] tabular-nums text-cyan-300">
-                {filteredEntries.length} match{filteredEntries.length === 1 ? '' : 'es'}
-              </span>
-            )}
           </div>
-        </div>
+        )}
+
+        {/* Search & Speaker filter (Feed View) */}
+        {viewMode === 'feed' && (
+          <div className="space-y-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search transcript..."
+                aria-label="Search transcript"
+                className="min-h-[36px] w-full rounded-xl border border-white/10 bg-[#12182B] pl-8 pr-8 text-xs text-slate-100 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear transcript search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-100"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <select
+                aria-label="Filter by speaker"
+                value={speakerFilter}
+                onChange={(e) => setSpeakerFilter(e.target.value)}
+                className="min-h-[32px] min-w-0 flex-1 rounded-lg border border-white/10 bg-[#12182B] px-2 text-[11px] text-slate-300 focus:border-indigo-500 focus:outline-none"
+              >
+                <option value="all" className="bg-[#0B0F1A] text-slate-100">
+                  All speakers ({entries.length})
+                </option>
+                {speakers.map((speaker) => (
+                  <option
+                    key={speaker.id}
+                    value={speaker.id}
+                    className="bg-[#0B0F1A] text-slate-100"
+                  >
+                    {speaker.label}
+                  </option>
+                ))}
+              </select>
+
+              {hasFilters && (
+                <span className="shrink-0 font-mono text-[11px] tabular-nums text-cyan-300">
+                  {filteredEntries.length} match{filteredEntries.length === 1 ? '' : 'es'}
+                </span>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Notices */}
         {!supported && (
@@ -338,86 +431,171 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
           </div>
         )}
 
-        {error && (
+        {(error || translationError) && (
           <div
             role="alert"
             className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] leading-relaxed text-rose-200"
           >
-            {error}
+            {error || translationError}
           </div>
         )}
       </div>
 
-      {/* Scrollable Log */}
-      <div className="flex-1 space-y-2.5 overflow-y-auto p-4">
-        {filteredEntries.length === 0 && activeInterims.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center py-8 text-center">
-            <FileText className="h-7 w-7 text-slate-600" />
-            <p className="mt-2.5 text-xs font-medium text-slate-300">
-              {hasFilters ? 'No matching lines' : 'No transcript entries yet'}
-            </p>
-            <p className="mt-1 max-w-[210px] text-[11px] leading-relaxed text-slate-500">
-              {hasFilters
-                ? 'Try a different keyword or clear the speaker filter.'
-                : 'Start captions to log spoken dialogue with timestamps and export options.'}
-            </p>
+      {/* Scrollable Body */}
+      {viewMode === 'stats' ? (
+        <div className="flex-1 space-y-3 overflow-y-auto p-4" aria-label="Speaker participation statistics">
+          <div className="grid grid-cols-2 gap-2">
+            <div className="rounded-xl border border-white/10 bg-[#12182B]/80 p-3">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                Talk Time
+              </div>
+              <div className="mt-1 font-mono text-base font-semibold text-slate-100 tabular-nums">
+                {formatDuration(totalSpeakingSec)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-white/10 bg-[#12182B]/80 p-3">
+              <div className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                Active Speakers
+              </div>
+              <div className="mt-1 flex items-center gap-1.5 font-mono text-base font-semibold text-cyan-300 tabular-nums">
+                <Users className="h-3.5 w-3.5" />
+                <span>{speakerStats.filter((s) => s.speakingSec > 0 || s.utteranceCount > 0).length}</span>
+              </div>
+            </div>
           </div>
-        ) : (
-          <>
-            {filteredEntries.map((entry) => {
-              const isSelf = entry.senderId === currentUserId;
-              return (
+
+          {speakerStats.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-8 text-center">
+              <BarChart2 className="h-7 w-7 text-slate-600" />
+              <p className="mt-2.5 text-xs font-medium text-slate-300">
+                No speaking activity yet
+              </p>
+              <p className="mt-1 max-w-[210px] text-[11px] leading-relaxed text-slate-500">
+                Talk-time share, turns, and word counts update live as participants speak.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {speakerStats.map((stat) => (
                 <div
-                  key={entry.id}
-                  className={`rounded-xl border px-3 py-2.5 ${
-                    isSelf
-                      ? 'border-indigo-500/25 bg-indigo-500/10'
-                      : 'border-white/10 bg-[#12182B]/90'
-                  }`}
+                  key={stat.userId}
+                  className="rounded-xl border border-white/10 bg-[#12182B]/90 p-3"
                 >
-                  <div className="mb-1 flex items-center justify-between gap-2 text-[11px]">
-                    <span
-                      className={`truncate font-semibold ${
-                        isSelf ? 'text-cyan-300' : 'text-indigo-200'
-                      }`}
-                    >
-                      {isSelf ? 'You' : entry.senderName}
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="truncate font-semibold text-slate-100">
+                      {stat.name}
+                      {stat.isSelf && (
+                        <span className="ml-1.5 text-[11px] font-normal text-cyan-300">
+                          (You)
+                        </span>
+                      )}
                     </span>
-                    <span className="shrink-0 font-mono tabular-nums text-slate-500">
-                      {formatTimestamp(entry.timestamp)}
+                    <span className="shrink-0 font-mono text-[11px] font-semibold text-cyan-300 tabular-nums">
+                      {stat.sharePct}%
                     </span>
                   </div>
-                  <p className="break-words text-xs leading-relaxed text-slate-100">
-                    {renderHighlightedText(entry.text, searchQuery)}
-                  </p>
-                </div>
-              );
-            })}
 
-            {!hasFilters &&
-              activeInterims.map((item) => {
-                const isSelf = item.senderId === currentUserId;
+                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        stat.isSelf ? 'bg-cyan-400' : 'bg-indigo-400'
+                      }`}
+                      style={{ width: `${Math.max(stat.sharePct > 0 ? 4 : 0, stat.sharePct)}%` }}
+                    />
+                  </div>
+
+                  <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400 font-mono tabular-nums">
+                    <span>{formatDuration(stat.speakingSec)}</span>
+                    <span>
+                      {stat.utteranceCount} turn{stat.utteranceCount === 1 ? '' : 's'} ·{' '}
+                      {stat.wordCount} word{stat.wordCount === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="flex-1 space-y-2.5 overflow-y-auto p-4">
+          {filteredEntries.length === 0 && activeInterims.length === 0 ? (
+            <div className="flex h-full flex-col items-center justify-center py-8 text-center">
+              <FileText className="h-7 w-7 text-slate-600" />
+              <p className="mt-2.5 text-xs font-medium text-slate-300">
+                {hasFilters ? 'No matching lines' : 'No transcript entries yet'}
+              </p>
+              <p className="mt-1 max-w-[210px] text-[11px] leading-relaxed text-slate-500">
+                {hasFilters
+                  ? 'Try a different keyword or clear the speaker filter.'
+                  : 'Start captions to log spoken dialogue with timestamps and export options.'}
+              </p>
+            </div>
+          ) : (
+            <>
+              {filteredEntries.map((entry) => {
+                const isSelf = entry.senderId === currentUserId;
+                const translated = translationActive ? translationsByEntryId[entry.id] : undefined;
                 return (
                   <div
-                    key={`interim-${item.senderId}`}
-                    className="rounded-xl border border-dashed border-cyan-400/30 bg-cyan-500/5 px-3 py-2"
+                    key={entry.id}
+                    className={`rounded-xl border px-3 py-2.5 ${
+                      isSelf
+                        ? 'border-indigo-500/25 bg-indigo-500/10'
+                        : 'border-white/10 bg-[#12182B]/90'
+                    }`}
                   >
-                    <div className="mb-0.5 flex items-center justify-between gap-2 text-[10px]">
-                      <span className="font-semibold text-cyan-300">
-                        {isSelf ? 'You' : item.senderName}
+                    <div className="mb-1 flex items-center justify-between gap-2 text-[11px]">
+                      <span
+                        className={`truncate font-semibold ${
+                          isSelf ? 'text-cyan-300' : 'text-indigo-200'
+                        }`}
+                      >
+                        {isSelf ? 'You' : entry.senderName}
                       </span>
-                      <span className="text-cyan-400/80">Speaking…</span>
+                      <span className="shrink-0 font-mono tabular-nums text-slate-500">
+                        {formatTimestamp(entry.timestamp)}
+                      </span>
                     </div>
-                    <p className="break-words text-xs italic leading-relaxed text-slate-200/85">
-                      {item.text}
+                    <p className="break-words text-xs leading-relaxed text-slate-100">
+                      {renderHighlightedText(entry.text, searchQuery)}
                     </p>
+                    {translated && (
+                      <div className="mt-1.5 border-t border-white/10 pt-1.5 text-xs leading-relaxed text-cyan-100">
+                        <span className="mr-1.5 rounded border border-cyan-400/30 bg-cyan-500/15 px-1 py-0.2 font-mono text-[9px] font-semibold text-cyan-200">
+                          {targetOption.shortLabel}
+                        </span>
+                        <span>{renderHighlightedText(translated, searchQuery)}</span>
+                      </div>
+                    )}
                   </div>
                 );
               })}
-          </>
-        )}
-        <div ref={endRef} />
-      </div>
+
+              {!hasFilters &&
+                activeInterims.map((item) => {
+                  const isSelf = item.senderId === currentUserId;
+                  return (
+                    <div
+                      key={`interim-${item.senderId}`}
+                      className="rounded-xl border border-dashed border-cyan-400/30 bg-cyan-500/5 px-3 py-2"
+                    >
+                      <div className="mb-0.5 flex items-center justify-between gap-2 text-[10px]">
+                        <span className="font-semibold text-cyan-300">
+                          {isSelf ? 'You' : item.senderName}
+                        </span>
+                        <span className="text-cyan-400/80">Speaking…</span>
+                      </div>
+                      <p className="break-words text-xs italic leading-relaxed text-slate-200/85">
+                        {item.text}
+                      </p>
+                    </div>
+                  );
+                })}
+            </>
+          )}
+          <div ref={endRef} />
+        </div>
+      )}
 
       {/* Footer Export Controls */}
       <div className="space-y-2 border-t border-white/10 p-3">

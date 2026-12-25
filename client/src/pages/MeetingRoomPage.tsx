@@ -3,18 +3,11 @@ import {
   AlertTriangle,
   ArrowLeft,
   AudioLines,
-  BarChart3,
-  Bot,
   Check,
-  Circle,
-  Cloud,
   Copy,
-  FileText,
   Hand,
-  Keyboard,
   Layers,
   LayoutGrid,
-  ListOrdered,
   Lock,
   Maximize2,
   Megaphone,
@@ -24,11 +17,10 @@ import {
   Minimize2,
   Monitor,
   MonitorOff,
+  MoreHorizontal,
   Palette,
   PanelLeft,
-  PenTool,
   PhoneOff,
-  PictureInPicture2,
   Radio,
   Settings2,
   Share2,
@@ -36,7 +28,6 @@ import {
   Smile,
   Sparkles,
   Split,
-  Square,
   Subtitles,
   Users,
   Video,
@@ -52,6 +43,7 @@ import {
   ShortcutEntry,
 } from '../components/KeyboardShortcutsModal';
 import { ActiveCaptionLine, LiveCaptionsBar } from '../components/LiveCaptionsBar';
+import { MeetingMoreDrawer } from '../components/MeetingMoreDrawer';
 import { MeetingNotesPanel } from '../components/MeetingNotesPanel';
 import { MeetingAgendaSidebar } from '../components/MeetingAgendaSidebar';
 import { AiCopilotSidebar } from '../components/AiCopilotSidebar';
@@ -75,6 +67,7 @@ import {
   normalizeParticipantStatus,
   normalizeUserAvatarConfig,
 } from '../constants/avatars';
+import { getCaptionTranslationOption } from '../constants/captionLanguages';
 import {
   DEFAULT_ROOM_THEME,
   normalizeRoomThemeConfig,
@@ -88,8 +81,10 @@ import {
   RecordingParticipantSource,
   useCallRecorder,
 } from '../hooks/useCallRecorder';
+import { useCaptionTranslation } from '../hooks/useCaptionTranslation';
 import { useMediaDevices } from '../hooks/useMediaDevices';
 import { useNoiseSuppression } from '../hooks/useNoiseSuppression';
+import { useSpeakerStats } from '../hooks/useSpeakerStats';
 import { useSpeechTranscription } from '../hooks/useSpeechTranscription';
 import { useVirtualBackground } from '../hooks/useVirtualBackground';
 import {
@@ -236,6 +231,7 @@ export const MeetingRoomPage: React.FC = () => {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [pipOpen, setPipOpen] = useState(false);
   const [cloudRecordingsOpen, setCloudRecordingsOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [reactionsOpen, setReactionsOpen] = useState(false);
   const [reactions, setReactions] = useState<FloatingReaction[]>([]);
   const [layoutMode, setLayoutMode] = useState<MeetingLayoutMode>('gallery');
@@ -374,6 +370,31 @@ export const MeetingRoomPage: React.FC = () => {
         language,
       });
     },
+  });
+
+  const captionTranslation = useCaptionTranslation({
+    sessionToken,
+    targetLanguage: preferences.preferredCaptionTranslationLang || 'off',
+    entries: transcriptEntries,
+    onChangeTargetLanguage: (lang) => {
+      void updatePreferences({ preferredCaptionTranslationLang: lang });
+    },
+  });
+
+  const speakerStatsParticipants = useMemo(
+    () =>
+      participants.map((p) => ({
+        userId: p.userId,
+        displayName: p.userId === userId ? preferences.displayName : p.displayName,
+      })),
+    [participants, preferences.displayName, userId]
+  );
+
+  const speakerStats = useSpeakerStats({
+    active: stage === 'active',
+    currentUserId: userId,
+    participants: speakerStatsParticipants,
+    entries: transcriptEntries,
   });
 
   useEffect(() => {
@@ -852,8 +873,10 @@ export const MeetingRoomPage: React.FC = () => {
           return next;
         });
         showFinalCaptionBanner({
+          id: entry.id,
           speakerName: entry.senderId === userId ? 'You' : entry.senderName,
           text: entry.text,
+          language: entry.language,
           isInterim: false,
           isSelf: entry.senderId === userId,
         });
@@ -1299,9 +1322,18 @@ export const MeetingRoomPage: React.FC = () => {
         participants: participants.map((p) => p.displayName),
         transcriptEntries,
         notes: activeNotes,
+        speakerStats: speakerStats.stats,
       });
     },
-    [meetingNotes, normalizedRoomId, participants, roomSummary?.title, saveRecord, transcriptEntries]
+    [
+      meetingNotes,
+      normalizedRoomId,
+      participants,
+      roomSummary?.title,
+      saveRecord,
+      speakerStats.stats,
+      transcriptEntries,
+    ]
   );
 
   const recordingSources = useMemo<RecordingParticipantSource[]>(() => {
@@ -1782,6 +1814,11 @@ export const MeetingRoomPage: React.FC = () => {
   };
 
   const remoteInterimList = Object.values(remoteInterims);
+  const translationBadge =
+    captionTranslation.targetLanguage !== 'off'
+      ? getCaptionTranslationOption(captionTranslation.targetLanguage).shortLabel
+      : null;
+
   const activeCaption: ActiveCaptionLine | null = transcription.interimText.trim()
     ? {
         speakerName: 'You',
@@ -1796,7 +1833,16 @@ export const MeetingRoomPage: React.FC = () => {
         isInterim: true,
         isSelf: false,
       }
-    : recentFinalCaption;
+    : recentFinalCaption
+    ? {
+        ...recentFinalCaption,
+        translatedText:
+          recentFinalCaption.id && captionTranslation.targetLanguage !== 'off'
+            ? captionTranslation.translationsByEntryId[recentFinalCaption.id] || null
+            : null,
+        translationBadge,
+      }
+    : null;
 
   const handleGenerateNotes = async () => {
     if (!sessionToken) {
@@ -2346,111 +2392,27 @@ export const MeetingRoomPage: React.FC = () => {
                   </span>
                 </>
               )}
+              {recorder.isRecording && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 font-mono text-rose-300 tabular-nums">
+                    <span className="h-1.5 w-1.5 rounded-full bg-rose-400 animate-pulse" />
+                    <span>REC {formatDuration(recorder.elapsedSec)}</span>
+                  </span>
+                </>
+              )}
+              {translationBadge && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono text-cyan-300">Captions: {translationBadge}</span>
+                </>
+              )}
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
           <PasskeySecurityBadge compact />
-          <button
-            type="button"
-            onClick={() => setCopilotOpen((open) => !open)}
-            aria-label="Toggle AI meeting co-pilot assistant"
-            title="AI Meeting Co-Pilot"
-            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-              copilotOpen
-                ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-200'
-                : 'border-white/10 bg-[#12182B] text-slate-200 hover:bg-[#19213A]'
-            }`}
-          >
-            <Bot className="h-3.5 w-3.5 text-cyan-300" />
-            <span className="hidden lg:inline">Co-Pilot</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setAgendaOpen((open) => !open)}
-            aria-label="Toggle meeting agenda and countdown"
-            title="Meeting Agenda & Timer"
-            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-              agendaOpen
-                ? 'border-indigo-400/50 bg-indigo-500/20 text-indigo-200'
-                : 'border-white/10 bg-[#12182B] text-slate-200 hover:bg-[#19213A]'
-            }`}
-          >
-            <ListOrdered className="h-3.5 w-3.5 text-indigo-400" />
-            <span className="hidden lg:inline">Agenda</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setBreakoutsModalOpen(true)}
-            aria-label="Breakout rooms"
-            title="Breakout Rooms"
-            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-              breakoutOpen
-                ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
-                : 'border-white/10 bg-[#12182B] text-slate-200 hover:bg-[#19213A]'
-            }`}
-          >
-            <Split className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Breakouts</span>
-            {breakoutOpen && (
-              <span className="h-1.5 w-1.5 rounded-full bg-cyan-300" aria-hidden="true" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setAvatarOpen(true)}
-            aria-label="Customize avatar and status badge"
-            title="Avatar & Status Badge"
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#12182B] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#19213A] transition-colors whitespace-nowrap"
-          >
-            <Sparkles className="h-3.5 w-3.5 text-cyan-300" />
-            <span className="hidden lg:inline">Avatar</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setThemeOpen(true)}
-            aria-label="Room theme customizer"
-            title="Room Theme Customizer (G)"
-            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-              hasCustomRoomTheme
-                ? 'border-cyan-400/50 bg-[#12182B]/90 text-cyan-200 hover:bg-[#19213A]'
-                : 'border-white/10 bg-[#12182B] text-slate-200 hover:bg-[#19213A]'
-            }`}
-          >
-            <Palette className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Theme</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setPipOpen((o) => !o)}
-            aria-label="Toggle picture-in-picture mini video tile"
-            title="Picture-in-Picture Mode"
-            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
-              pipOpen
-                ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-200'
-                : 'border-white/10 bg-[#12182B] text-slate-200 hover:bg-[#19213A]'
-            }`}
-          >
-            <PictureInPicture2 className="h-3.5 w-3.5 text-cyan-300" />
-            <span className="hidden lg:inline">PiP</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setCloudRecordingsOpen(true)}
-            aria-label="Cloud recordings and transcripts"
-            title="Cloud Recordings & Transcripts"
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#12182B] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#19213A] transition-colors whitespace-nowrap"
-          >
-            <Cloud className="h-3.5 w-3.5 text-cyan-300" />
-            <span className="hidden lg:inline">Cloud Rec</span>
-          </button>
 
           <button
             type="button"
@@ -2464,12 +2426,12 @@ export const MeetingRoomPage: React.FC = () => {
             {layoutMode === 'gallery' ? (
               <>
                 <PanelLeft className="h-3.5 w-3.5" />
-                <span className="hidden lg:inline">Spotlight</span>
+                <span className="hidden md:inline">Spotlight</span>
               </>
             ) : (
               <>
                 <LayoutGrid className="h-3.5 w-3.5" />
-                <span className="hidden lg:inline">Gallery</span>
+                <span className="hidden md:inline">Gallery</span>
               </>
             )}
           </button>
@@ -2488,7 +2450,7 @@ export const MeetingRoomPage: React.FC = () => {
               }`}
             >
               <Radio className="h-3.5 w-3.5" />
-              <span className="hidden xl:inline">Auto-Follow</span>
+              <span className="hidden lg:inline">Auto-Follow</span>
             </button>
           )}
 
@@ -2517,26 +2479,6 @@ export const MeetingRoomPage: React.FC = () => {
             className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/10 bg-[#12182B] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#19213A] transition-colors"
           >
             <Share2 className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleTogglePictureInPicture()}
-            aria-label="Picture in Picture"
-            title="Picture-in-Picture window"
-            className="hidden sm:inline-flex min-h-[36px] items-center rounded-xl border border-white/10 bg-[#12182B] px-2.5 py-1.5 text-slate-200 hover:bg-[#19213A] transition-colors"
-          >
-            <PictureInPicture2 className="h-3.5 w-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShortcutsOpen(true)}
-            aria-label="Keyboard shortcuts"
-            title="Keyboard shortcuts (?)"
-            className="hidden sm:inline-flex min-h-[36px] items-center rounded-xl border border-white/10 bg-[#12182B] px-2.5 py-1.5 text-slate-200 hover:bg-[#19213A] transition-colors"
-          >
-            <Keyboard className="h-3.5 w-3.5" />
           </button>
 
           <button
@@ -2639,7 +2581,10 @@ export const MeetingRoomPage: React.FC = () => {
                       isHost={hostId === userId}
                       handRaised={localHandRaised}
                       activeSpeaker={activeSpeakerId === userId}
-                      onAudioActivity={(lvl, spk) => reportAudioActivity(userId, lvl, spk)}
+                      onAudioActivity={(lvl, spk) => {
+                        reportAudioActivity(userId, lvl, spk);
+                        speakerStats.reportSpeaking(userId, spk);
+                      }}
                       pinned={pinnedUserId === userId}
                       onTogglePin={() => handleTogglePin(userId)}
                       audioEnabled={media.mediaState.audioEnabled}
@@ -2662,7 +2607,10 @@ export const MeetingRoomPage: React.FC = () => {
                     isHost={peer.isHost}
                     handRaised={Boolean(peer.handRaised)}
                     activeSpeaker={activeSpeakerId === peer.userId}
-                    onAudioActivity={(lvl, spk) => reportAudioActivity(peer.userId, lvl, spk)}
+                    onAudioActivity={(lvl, spk) => {
+                      reportAudioActivity(peer.userId, lvl, spk);
+                      speakerStats.reportSpeaking(peer.userId, spk);
+                    }}
                     pinned={pinnedUserId === peer.userId}
                     onTogglePin={() => handleTogglePin(peer.userId)}
                     audioEnabled={peer.mediaState.audioEnabled}
@@ -2907,11 +2855,18 @@ export const MeetingRoomPage: React.FC = () => {
                   listening={transcription.listening}
                   audioEnabled={media.mediaState.audioEnabled}
                   language={transcription.language}
+                  translationLanguage={captionTranslation.targetLanguage}
+                  translationsByEntryId={captionTranslation.translationsByEntryId}
+                  translating={captionTranslation.translating}
+                  translationError={captionTranslation.error}
+                  speakerStats={speakerStats.stats}
+                  totalSpeakingSec={speakerStats.totalSpeakingSec}
                   error={transcription.error}
                   localInterimText={transcription.interimText}
                   remoteInterims={remoteInterimList}
                   onToggleTranscription={handleToggleTranscriptionInPanel}
                   onChangeLanguage={transcription.setLanguage}
+                  onChangeTranslationLanguage={captionTranslation.setTargetLanguage}
                   onClearEntries={() => setTranscriptEntries([])}
                   onExported={(format) =>
                     pushToast({
@@ -3122,47 +3077,6 @@ export const MeetingRoomPage: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => openPanelTab('polls')}
-            aria-label="Toggle polls panel"
-            aria-pressed={sidePanelOpen && activeTab === 'polls'}
-            className={`relative inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
-              sidePanelOpen && activeTab === 'polls'
-                ? 'border-indigo-500/50 bg-indigo-500/20 text-indigo-200'
-                : 'border-white/10 bg-[#141A2E] text-slate-100 hover:bg-[#1B233D]'
-            }`}
-          >
-            <BarChart3 className="h-4 w-4" />
-            <span className="hidden md:inline">Polls</span>
-            {(unreadPollsCount > 0 || polls.some((p) => !p.closed)) && (
-              <span className="font-mono text-[11px] font-semibold text-cyan-300 tabular-nums">
-                ({unreadPollsCount > 0 ? unreadPollsCount : polls.filter((p) => !p.closed).length})
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleToggleWhiteboard}
-            aria-label="Toggle collaborative whiteboard"
-            aria-pressed={whiteboardOpen}
-            title="Collaborative whiteboard (B)"
-            className={`relative inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
-              whiteboardOpen
-                ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
-                : 'border-white/10 bg-[#141A2E] text-slate-100 hover:bg-[#1B233D]'
-            }`}
-          >
-            <PenTool className="h-4 w-4" />
-            <span className="hidden md:inline">Board</span>
-            {(whiteboardElements.length > 0 || unreadBoardUpdates) && (
-              <span className="font-mono text-[11px] font-semibold text-cyan-300 tabular-nums">
-                ({whiteboardElements.length || '!'})
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
             onClick={handleToggleCaptions}
             aria-label={captionsVisible ? 'Hide live captions' : 'Show live captions'}
             aria-pressed={captionsVisible}
@@ -3174,102 +3088,93 @@ export const MeetingRoomPage: React.FC = () => {
             }`}
           >
             <Subtitles className="h-4 w-4" />
-            <span className="hidden lg:inline">Captions</span>
+            <span className="hidden md:inline">Captions</span>
+            {translationBadge && (
+              <span className="font-mono text-[10px] font-semibold text-cyan-300">
+                {translationBadge}
+              </span>
+            )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => openPanelTab('notes')}
-            aria-label="Toggle AI meeting notes"
-            aria-pressed={sidePanelOpen && activeTab === 'notes'}
-            title="AI meeting notes (N)"
-            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
-              sidePanelOpen && activeTab === 'notes'
-                ? 'border-indigo-500/50 bg-indigo-500/20 text-indigo-200'
-                : 'border-white/10 bg-[#141A2E] text-slate-200 hover:bg-[#1B233D]'
-            }`}
-          >
-            <FileText className="h-4 w-4" />
-            <span className="hidden lg:inline">AI Notes</span>
-          </button>
-
-          {recorder.supported && (
+          <div className="relative">
             <button
               type="button"
-              onClick={recorder.toggleRecording}
-              aria-label={recorder.isRecording ? 'Stop recording and download' : 'Start local recording'}
-              aria-pressed={recorder.isRecording}
-              title={
-                recorder.isRecording
-                  ? 'Stop & download recording (R)'
-                  : 'Record meeting locally (R)'
-              }
-              className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
+              data-more-drawer-trigger="true"
+              onClick={() => setMoreOpen((prev) => !prev)}
+              aria-label="More meeting tools"
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              title="More tools (AI, Board, Polls, Recording, Studio)"
+              className={`relative inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
                 recorder.isRecording
                   ? 'border-rose-500/60 bg-rose-500/20 text-rose-100 hover:bg-rose-500/30'
-                  : 'border-white/10 bg-[#141A2E] text-slate-200 hover:bg-[#1B233D]'
+                  : moreOpen ||
+                      whiteboardOpen ||
+                      copilotOpen ||
+                      agendaOpen ||
+                      effectActive ||
+                      breakoutOpen
+                    ? 'border-indigo-400/55 bg-indigo-500/20 text-indigo-100 hover:bg-indigo-500/30'
+                    : 'border-white/10 bg-[#141A2E] text-slate-200 hover:bg-[#1B233D]'
               }`}
             >
+              <MoreHorizontal className="h-4 w-4" />
+              <span className="hidden sm:inline">More</span>
               {recorder.isRecording ? (
-                <>
-                  <Square className="h-3.5 w-3.5 fill-rose-400 text-rose-400" />
-                  <span className="font-mono tabular-nums">
-                    {formatDuration(recorder.elapsedSec)}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Circle className="h-3.5 w-3.5 text-rose-400" />
-                  <span className="hidden xl:inline">Record</span>
-                </>
-              )}
+                <span className="font-mono text-[11px] font-semibold text-rose-200 tabular-nums">
+                  {formatDuration(recorder.elapsedSec)}
+                </span>
+              ) : (unreadPollsCount > 0 || unreadBoardUpdates) ? (
+                <span className="h-2 w-2 rounded-full bg-cyan-400" aria-hidden="true" />
+              ) : null}
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={noiseSuppression.toggleSuppression}
-            aria-label={
-              noiseSuppression.isActive
-                ? 'Disable noise suppression'
-                : 'Enable noise suppression'
-            }
-            aria-pressed={noiseSuppression.isActive}
-            title={`Noise suppression: ${noiseSuppression.mode}`}
-            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
-              noiseSuppression.isActive
-                ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
-                : 'border-white/10 bg-[#141A2E] text-slate-300 hover:bg-[#1B233D]'
-            }`}
-          >
-            <AudioLines className="h-4 w-4" />
-            <span className="hidden lg:inline">
-              {noiseSuppression.isActive ? 'Noise Filter' : 'Raw Audio'}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setEffectsOpen(true)}
-            aria-label="Background effects"
-            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
-              effectActive
-                ? 'border-indigo-400/60 bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500/30'
-                : 'border-white/10 bg-[#141A2E] text-slate-200 hover:bg-[#1B233D]'
-            }`}
-          >
-            <Layers className="h-4 w-4" />
-            <span className="hidden md:inline">Effects</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setDevicesOpen(true)}
-            aria-label="Audio and video devices"
-            className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-white/10 bg-[#141A2E] px-3 py-2 text-slate-200 hover:bg-[#1B233D] transition-colors"
-          >
-            <Settings2 className="h-4 w-4" />
-          </button>
+            <MeetingMoreDrawer
+              open={moreOpen}
+              onClose={() => setMoreOpen(false)}
+              copilotOpen={copilotOpen}
+              notesOpen={sidePanelOpen && activeTab === 'notes'}
+              whiteboardOpen={whiteboardOpen}
+              whiteboardCount={whiteboardElements.length}
+              unreadBoardUpdates={unreadBoardUpdates}
+              pollsOpen={sidePanelOpen && activeTab === 'polls'}
+              pollsBadgeCount={
+                unreadPollsCount > 0
+                  ? unreadPollsCount
+                  : polls.filter((p) => !p.closed).length
+              }
+              agendaOpen={agendaOpen}
+              recorderSupported={recorder.supported}
+              isRecording={recorder.isRecording}
+              recordingElapsedSec={recorder.elapsedSec}
+              noiseSuppressionActive={noiseSuppression.isActive}
+              noiseSuppressionMode={noiseSuppression.mode}
+              effectActive={effectActive}
+              hasCustomRoomTheme={hasCustomRoomTheme}
+              pipOpen={pipOpen}
+              breakoutOpen={breakoutOpen}
+              layoutMode={layoutMode}
+              isFullscreen={isFullscreen}
+              onToggleCopilot={() => setCopilotOpen((o) => !o)}
+              onToggleNotes={() => openPanelTab('notes')}
+              onToggleWhiteboard={handleToggleWhiteboard}
+              onTogglePolls={() => openPanelTab('polls')}
+              onToggleAgenda={() => setAgendaOpen((o) => !o)}
+              onToggleRecording={recorder.toggleRecording}
+              onOpenCloudRecordings={() => setCloudRecordingsOpen(true)}
+              onToggleNoiseSuppression={noiseSuppression.toggleSuppression}
+              onOpenEffects={() => setEffectsOpen(true)}
+              onOpenTheme={() => setThemeOpen(true)}
+              onOpenAvatar={() => setAvatarOpen(true)}
+              onOpenDevices={() => setDevicesOpen(true)}
+              onOpenBreakouts={() => setBreakoutsModalOpen(true)}
+              onTogglePipTile={() => setPipOpen((o) => !o)}
+              onToggleBrowserPip={() => void handleTogglePictureInPicture()}
+              onToggleLayout={handleToggleLayout}
+              onOpenShortcuts={() => setShortcutsOpen(true)}
+              onToggleFullscreen={() => void toggleFullscreen()}
+            />
+          </div>
 
           <button
             type="button"

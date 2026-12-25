@@ -129,6 +129,25 @@ export async function generateMeetingNotesApi(
   };
 }
 
+export async function translateCaptionApi(
+  token: string,
+  payload: {
+    text: string;
+    targetLanguage: string;
+    sourceLanguage?: string;
+  }
+): Promise<{ translatedText: string; targetLanguage: string; cached: boolean }> {
+  const res = await fetch('/api/ai/translate-caption', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  return parseJson<{ translatedText: string; targetLanguage: string; cached: boolean }>(res);
+}
+
 export async function fetchCloudRecordings(roomId?: string): Promise<CloudRecording[]> {
   const url = roomId ? `/api/recordings?roomId=${encodeURIComponent(roomId)}` : '/api/recordings';
   const res = await fetch(url);

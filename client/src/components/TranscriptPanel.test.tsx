@@ -147,4 +147,60 @@ describe('TranscriptPanel', () => {
     expect(screen.getByRole('button', { name: 'Export transcript as TXT' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Export transcript as SRT' })).toBeDisabled();
   });
+
+  it('displays translated caption blocks and switches to Speaker Stats tab', () => {
+    const onChangeTranslationLanguage = vi.fn();
+
+    render(
+      <TranscriptPanel
+        entries={mockEntries}
+        currentUserId="NX-SELF-0001"
+        sessionTitle="Design Review"
+        supported
+        enabled
+        listening
+        audioEnabled
+        language="en-US"
+        translationLanguage="es"
+        translationsByEntryId={{ t2: 'Alto y claro. Despleguemos el lanzamiento.' }}
+        speakerStats={[
+          {
+            userId: 'NX-PEER-0002',
+            name: 'Maya',
+            speakingSec: 45,
+            sharePct: 60,
+            utteranceCount: 4,
+            wordCount: 52,
+            isSelf: false,
+          },
+          {
+            userId: 'NX-SELF-0001',
+            name: 'Jordan',
+            speakingSec: 30,
+            sharePct: 40,
+            utteranceCount: 3,
+            wordCount: 34,
+            isSelf: true,
+          },
+        ]}
+        totalSpeakingSec={75}
+        onToggleTranscription={vi.fn()}
+        onChangeLanguage={vi.fn()}
+        onChangeTranslationLanguage={onChangeTranslationLanguage}
+        onClearEntries={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Alto y claro. Despleguemos el lanzamiento.')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('combobox', { name: 'Translate captions to' }), {
+      target: { value: 'fr' },
+    });
+    expect(onChangeTranslationLanguage).toHaveBeenCalledWith('fr');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Speaker Stats' }));
+    expect(screen.getByText('Talk Time')).toBeInTheDocument();
+    expect(screen.getByText('Active Speakers')).toBeInTheDocument();
+    expect(screen.getByText('60%')).toBeInTheDocument();
+    expect(screen.getByText(/52 words/)).toBeInTheDocument();
+  });
 });

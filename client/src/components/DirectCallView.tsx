@@ -11,6 +11,7 @@ import {
   Minimize2,
   Monitor,
   MonitorOff,
+  MoreHorizontal,
   PhoneOff,
   PictureInPicture2,
   Settings2,
@@ -21,6 +22,7 @@ import {
   VideoOff,
 } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getCaptionTranslationOption } from '../constants/captionLanguages';
 import { useNexora } from '../context/NexoraContext';
 import { useAudioLevel } from '../hooks/useAudioLevel';
 import { useCallKeyboardShortcuts } from '../hooks/useCallKeyboardShortcuts';
@@ -28,9 +30,11 @@ import {
   RecordingParticipantSource,
   useCallRecorder,
 } from '../hooks/useCallRecorder';
+import { useCaptionTranslation } from '../hooks/useCaptionTranslation';
+import { useSpeakerStats } from '../hooks/useSpeakerStats';
 import { useSpeechTranscription } from '../hooks/useSpeechTranscription';
 import { generateMeetingNotesApi } from '../services/api';
-import { GeneratedMeetingNotes, TranscriptEntry } from '../types/nexora';
+import { GeneratedMeetingNotes, SpeakerStatEntry, TranscriptEntry } from '../types/nexora';
 import { formatDuration } from '../utils/formatters';
 import { AudioLevelIndicator } from './AudioLevelIndicator';
 import { BackgroundEffectsPanel } from './BackgroundEffectsPanel';
@@ -75,17 +79,21 @@ export const DirectCallView: React.FC = () => {
     directNoiseSuppression,
     endDirectCall,
     toggleDirectScreenShare,
+    updatePreferences,
     saveRecord,
     pushToast,
   } = useNexora();
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const recentCaptionTimerRef = useRef<number | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const latestSpeakerStatsRef = useRef<SpeakerStatEntry[]>([]);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isMiniView, setIsMiniView] = useState(false);
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [effectsOpen, setEffectsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [sideOpen, setSideOpen] = useState(false);
   const [sideTab, setSideTab] = useState<DirectSideTab>('transcript');
   const [captionsVisible, setCaptionsVisible] = useState(false);
@@ -133,8 +141,10 @@ export const DirectCallView: React.FC = () => {
       };
       setTranscriptEntries((prev) => [...prev.slice(-499), entry]);
       showFinalCaptionBanner({
+        id: entry.id,
         speakerName: 'You',
         text,
+        language,
         isInterim: false,
         isSelf: true,
       });
@@ -158,6 +168,60 @@ export const DirectCallView: React.FC = () => {
     },
   });
 
+  const captionTranslation = useCaptionTranslation({
+    sessionToken,
+    targetLanguage: preferences.preferredCaptionTranslationLang || 'off',
+    entries: transcriptEntries,
+    onChangeTargetLanguage: (lang) => {
+      void updatePreferences({ preferredCaptionTranslationLang: lang });
+    },
+  });
+
+  const speakerParticipants = useMemo(() => {
+    const list = [
+      {
+        userId: userId || 'local',
+        displayName: preferences.displayName,
+      },
+    ];
+    if (activeDirectPeer) {
+      list.push({
+        userId: activeDirectPeer.peerUserId,
+        displayName: activeDirectPeer.peerName || activeDirectPeer.peerUserId,
+      });
+    }
+    return list;
+  }, [activeDirectPeer, preferences.displayName, userId]);
+
+  const speakerStats = useSpeakerStats({
+    active: isCallVisible,
+    currentUserId: userId,
+    participants: speakerParticipants,
+    entries: transcriptEntries,
+  });
+
+  latestSpeakerStatsRef.current = speakerStats.stats;
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMoreMenuOpen(false);
+      }
+    };
+    const handleClickOutside = (e: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [moreMenuOpen]);
+
   useEffect(() => {
     if (!isCallVisible) {
       setTranscriptEntries([]);
@@ -166,9 +230,11 @@ export const DirectCallView: React.FC = () => {
       setMeetingNotes(null);
       setNotesError(null);
       setSideOpen(false);
+      setMoreMenuOpen(false);
       setCaptionsVisible(false);
       setIsMiniView(false);
       transcription.setEnabled(false);
+      speakerStats.resetStats();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isCallVisible]);
@@ -188,6 +254,7 @@ export const DirectCallView: React.FC = () => {
       participants: [preferences.displayName, activeDirectPeer.peerName || activeDirectPeer.peerUserId],
       transcriptEntries,
       notes: meetingNotes,
+      speakerStats: latestSpeakerStatsRef.current,
     });
   }, [
     activeDirectPeer,
@@ -211,8 +278,10 @@ export const DirectCallView: React.FC = () => {
         });
         setRemoteInterim(null);
         showFinalCaptionBanner({
+          id: entry.id,
           speakerName: entry.senderName,
           text: entry.text,
+          language: entry.language,
           isInterim: false,
           isSelf: false,
         });
@@ -350,6 +419,21 @@ export const DirectCallView: React.FC = () => {
   }, [isCallVisible, recorder]);
 
   const handleEndCallClick = () => {
+    if (activeDirectPeer && (transcriptEntries.length > 0 || meetingNotes || speakerStats.totalSpeakingSec > 0)) {
+      saveRecord({
+        historyId: activeDirectPeer.callId,
+        kind: 'direct',
+        targetId: activeDirectPeer.peerUserId,
+        title: activeDirectPeer.peerName || activeDirectPeer.peerUserId,
+        startedAt: activeDirectPeer.startedAt,
+        updatedAt: Date.now(),
+        durationSec: Math.max(1, directCallDurationSec),
+        participants: [preferences.displayName, activeDirectPeer.peerName || activeDirectPeer.peerUserId],
+        transcriptEntries,
+        notes: meetingNotes,
+        speakerStats: speakerStats.stats,
+      });
+    }
     if (recorder.isRecording) {
       recorder.stopRecording();
     }
@@ -422,6 +506,11 @@ export const DirectCallView: React.FC = () => {
     return null;
   }
 
+  const translationBadge =
+    captionTranslation.targetLanguage !== 'off'
+      ? getCaptionTranslationOption(captionTranslation.targetLanguage).shortLabel
+      : null;
+
   const activeCaption: ActiveCaptionLine | null = transcription.interimText.trim()
     ? {
         speakerName: 'You',
@@ -436,9 +525,22 @@ export const DirectCallView: React.FC = () => {
         isInterim: true,
         isSelf: false,
       }
-    : recentFinalCaption;
+    : recentFinalCaption
+    ? {
+        ...recentFinalCaption,
+        translatedText:
+          recentFinalCaption.id && captionTranslation.targetLanguage !== 'off'
+            ? captionTranslation.translationsByEntryId[recentFinalCaption.id] || null
+            : null,
+        translationBadge,
+      }
+    : null;
 
   const effectActive = directBackground.config.mode !== 'none';
+  const moreActiveCount =
+    (recorder.isRecording ? 1 : 0) +
+    (directNoiseSuppression.isActive ? 1 : 0) +
+    (effectActive ? 1 : 0);
 
   const qualityColor =
     directQuality.tier === 'excellent' || directQuality.tier === 'good'
@@ -591,6 +693,9 @@ export const DirectCallView: React.FC = () => {
               audioEnabled={true}
               videoEnabled={Boolean(directRemoteStream?.getVideoTracks().length)}
               audioOutputId={directMedia.selectedAudioOutput}
+              onAudioActivity={(_lvl, spk) =>
+                speakerStats.reportSpeaking(activeDirectPeer?.peerUserId || 'peer', spk)
+              }
               className="h-full min-h-[240px]"
             />
             <VideoTile
@@ -604,6 +709,7 @@ export const DirectCallView: React.FC = () => {
               audioEnabled={directMedia.mediaState.audioEnabled}
               videoEnabled={directMedia.mediaState.videoEnabled}
               screenSharing={directMedia.mediaState.screenSharing}
+              onAudioActivity={(_lvl, spk) => speakerStats.reportSpeaking(userId || 'local', spk)}
               className="h-full min-h-[200px]"
             />
           </div>
@@ -653,11 +759,18 @@ export const DirectCallView: React.FC = () => {
                   listening={transcription.listening}
                   audioEnabled={directMedia.mediaState.audioEnabled}
                   language={transcription.language}
+                  translationLanguage={captionTranslation.targetLanguage}
+                  translationsByEntryId={captionTranslation.translationsByEntryId}
+                  translating={captionTranslation.translating}
+                  translationError={captionTranslation.error}
+                  speakerStats={speakerStats.stats}
+                  totalSpeakingSec={speakerStats.totalSpeakingSec}
                   error={transcription.error}
                   localInterimText={transcription.interimText}
                   remoteInterims={remoteInterim ? [remoteInterim] : []}
                   onToggleTranscription={handleToggleTranscriptionInPanel}
                   onChangeLanguage={transcription.setLanguage}
+                  onChangeTranslationLanguage={captionTranslation.setTargetLanguage}
                   onClearEntries={() => setTranscriptEntries([])}
                   onExported={(format) =>
                     pushToast({
@@ -773,28 +886,6 @@ export const DirectCallView: React.FC = () => {
 
           <button
             type="button"
-            onClick={directNoiseSuppression.toggleSuppression}
-            aria-label={
-              directNoiseSuppression.isActive
-                ? 'Disable noise suppression'
-                : 'Enable noise suppression'
-            }
-            aria-pressed={directNoiseSuppression.isActive}
-            title={`Noise suppression: ${directNoiseSuppression.mode}`}
-            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
-              directNoiseSuppression.isActive
-                ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25'
-                : 'border-white/10 bg-[#141A2E] text-slate-300 hover:bg-[#1B233D]'
-            }`}
-          >
-            <AudioLines className="h-4 w-4" />
-            <span className="hidden md:inline">
-              {directNoiseSuppression.isActive ? 'Noise Filter' : 'Raw Audio'}
-            </span>
-          </button>
-
-          <button
-            type="button"
             onClick={handleToggleCaptions}
             aria-label={captionsVisible ? 'Hide live captions' : 'Show live captions'}
             aria-pressed={captionsVisible}
@@ -807,6 +898,11 @@ export const DirectCallView: React.FC = () => {
           >
             <Subtitles className="h-4 w-4" />
             <span className="hidden md:inline">Captions</span>
+            {translationBadge && (
+              <span className="rounded bg-cyan-500/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-cyan-100">
+                {translationBadge}
+              </span>
+            )}
           </button>
 
           <button
@@ -814,7 +910,7 @@ export const DirectCallView: React.FC = () => {
             onClick={() => openSideTab('transcript')}
             aria-label="Toggle transcript panel"
             aria-pressed={sideOpen && sideTab === 'transcript'}
-            title="Transcript log (T)"
+            title="Transcript & Speaker Stats (T)"
             className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
               sideOpen && sideTab === 'transcript'
                 ? 'border-indigo-400/60 bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500/30'
@@ -841,61 +937,146 @@ export const DirectCallView: React.FC = () => {
             <span className="hidden lg:inline">AI Notes</span>
           </button>
 
-          {recorder.supported && (
+          <div ref={moreMenuRef} className="relative">
             <button
               type="button"
-              onClick={recorder.toggleRecording}
-              aria-label={recorder.isRecording ? 'Stop recording and download' : 'Start local recording'}
-              aria-pressed={recorder.isRecording}
-              title={
-                recorder.isRecording
-                  ? 'Stop & download recording (R)'
-                  : 'Record call locally (R)'
-              }
+              onClick={() => setMoreMenuOpen((o) => !o)}
+              aria-label="More call tools"
+              aria-expanded={moreMenuOpen}
+              aria-haspopup="menu"
               className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
-                recorder.isRecording
-                  ? 'border-rose-500/60 bg-rose-500/20 text-rose-100 hover:bg-rose-500/30'
+                moreMenuOpen || recorder.isRecording
+                  ? 'border-indigo-400/60 bg-indigo-500/20 text-indigo-100 hover:bg-indigo-500/30'
                   : 'border-white/10 bg-[#141A2E] text-slate-200 hover:bg-[#1B233D]'
               }`}
             >
-              {recorder.isRecording ? (
-                <>
-                  <Square className="h-3.5 w-3.5 fill-rose-400 text-rose-400" />
-                  <span className="font-mono tabular-nums">
-                    {formatDuration(recorder.elapsedSec)}
-                  </span>
-                </>
-              ) : (
-                <>
-                  <Circle className="h-3.5 w-3.5 text-rose-400" />
-                  <span className="hidden xl:inline">Record</span>
-                </>
+              <MoreHorizontal className="h-4 w-4" />
+              <span className="hidden md:inline">More</span>
+              {moreActiveCount > 0 && (
+                <span className="rounded bg-cyan-500/25 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-cyan-100 tabular-nums">
+                  {recorder.isRecording ? formatDuration(recorder.elapsedSec) : moreActiveCount}
+                </span>
               )}
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={() => setEffectsOpen(true)}
-            aria-label="Background effects"
-            className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-3.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
-              effectActive
-                ? 'border-indigo-400/60 bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500/30'
-                : 'border-white/10 bg-[#141A2E] text-slate-200 hover:bg-[#1B233D]'
-            }`}
-          >
-            <Layers className="h-4 w-4" />
-            <span className="hidden sm:inline">Effects</span>
-          </button>
+            {moreMenuOpen && (
+              <div
+                role="menu"
+                aria-label="More call tools menu"
+                className="absolute bottom-full right-0 z-50 mb-3 w-64 rounded-2xl border border-white/15 bg-[#0B1020]/98 p-2 shadow-2xl backdrop-blur-xl"
+              >
+                <div className="space-y-0.5">
+                  {recorder.supported && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        recorder.toggleRecording();
+                        setMoreMenuOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                        recorder.isRecording
+                          ? 'bg-rose-500/15 text-rose-200 hover:bg-rose-500/25'
+                          : 'text-slate-200 hover:bg-white/8'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        {recorder.isRecording ? (
+                          <Square className="h-3.5 w-3.5 fill-rose-400 text-rose-400" />
+                        ) : (
+                          <Circle className="h-3.5 w-3.5 text-rose-400" />
+                        )}
+                        <span>{recorder.isRecording ? 'Stop Recording' : 'Record Call'}</span>
+                      </span>
+                      <kbd className="rounded border border-white/10 bg-[#0A0F1D] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                        R
+                      </kbd>
+                    </button>
+                  )}
 
-          <button
-            type="button"
-            onClick={() => setDevicesOpen(true)}
-            aria-label="Audio and video settings"
-            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-white/10 bg-[#141A2E] px-3.5 py-2.5 text-sm font-medium text-slate-200 hover:bg-[#1B233D] transition-colors"
-          >
-            <Settings2 className="h-4 w-4" />
-          </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => directNoiseSuppression.toggleSuppression()}
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                      directNoiseSuppression.isActive
+                        ? 'bg-indigo-500/20 text-cyan-100 hover:bg-indigo-500/30'
+                        : 'text-slate-200 hover:bg-white/8'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <AudioLines className="h-4 w-4 text-slate-400" />
+                      <span>
+                        {directNoiseSuppression.isActive ? 'Noise Filter: On' : 'Noise Filter: Off'}
+                      </span>
+                    </span>
+                    {directNoiseSuppression.isActive && (
+                      <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 font-mono text-[10px] text-cyan-200">
+                        {directNoiseSuppression.mode}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setEffectsOpen(true);
+                      setMoreMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium transition-colors ${
+                      effectActive
+                        ? 'bg-indigo-500/20 text-cyan-100 hover:bg-indigo-500/30'
+                        : 'text-slate-200 hover:bg-white/8'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      <Layers className="h-4 w-4 text-slate-400" />
+                      <span>Background Effects</span>
+                    </span>
+                    {effectActive && (
+                      <span className="rounded bg-cyan-500/20 px-1.5 py-0.5 font-mono text-[10px] text-cyan-200">
+                        On
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setDevicesOpen(true);
+                      setMoreMenuOpen(false);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-slate-200 hover:bg-white/8 transition-colors"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Settings2 className="h-4 w-4 text-slate-400" />
+                      <span>Audio &amp; Video Devices</span>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShortcutsOpen(true);
+                      setMoreMenuOpen(false);
+                    }}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-medium text-slate-200 hover:bg-white/8 transition-colors"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Keyboard className="h-4 w-4 text-slate-400" />
+                      <span>Keyboard Shortcuts</span>
+                    </span>
+                    <kbd className="rounded border border-white/10 bg-[#0A0F1D] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                      ?
+                    </kbd>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"

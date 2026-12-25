@@ -27,6 +27,7 @@ describe('NEXORA Workspace Backup Export & Import', () => {
       noiseSuppressionMode: 'aggressive',
       echoCancellation: true,
       soundCuesEnabled: false,
+      preferredCaptionTranslationLang: 'ja',
       roomTheme: {
         accentId: 'custom',
         customStartColor: '#112233',
@@ -58,6 +59,17 @@ describe('NEXORA Workspace Backup Export & Import', () => {
       participants: ['Jordan Vance', 'Samira Chen'],
       transcriptEntries: [],
       notes: null,
+      speakerStats: [
+        {
+          userId: 'NX-SELF',
+          name: 'Jordan Vance',
+          speakingSec: 120,
+          sharePct: 60,
+          utteranceCount: 8,
+          wordCount: 140,
+          isSelf: true,
+        },
+      ],
     });
     saveWhiteboardSnapshot({
       id: 'wb-1',
@@ -100,6 +112,7 @@ describe('NEXORA Workspace Backup Export & Import', () => {
 
     expect(loadPreferences().displayName).toBe('Jordan Vance');
     expect(loadPreferences().soundCuesEnabled).toBe(false);
+    expect(loadPreferences().preferredCaptionTranslationLang).toBe('ja');
     expect(loadPreferences().roomTheme?.accentId).toBe('custom');
     expect(loadPreferences().roomTheme?.customStartColor).toBe('#112233');
     expect(loadPreferences().roomTheme?.wallpaperId).toBe('obsidian-mesh');
@@ -107,6 +120,7 @@ describe('NEXORA Workspace Backup Export & Import', () => {
     expect(loadContacts()[0]?.name).toBe('Samira Chen');
     expect(loadScheduledMeetings()[0]?.roomCode).toBe('sprint-review-1');
     expect(loadSavedMeetingRecords()['hist-1']?.title).toBe('Sprint Review');
+    expect(loadSavedMeetingRecords()['hist-1']?.speakerStats?.[0]?.sharePct).toBe(60);
     expect(loadSavedWhiteboards()[0]?.title).toBe('Sprint Diagram');
     expect(loadCallHistory()).toEqual([]);
   });
